@@ -72,6 +72,8 @@ Not worth reporting yet: online play not working, other regions or versions bein
 
 ## FAQ
 
+**Does this project utilize AI?** Yes. I am using an AI agent to assist me in my work on this. I am not technologically inept, but I am admittedly poor at writing code. I apologize if this crosses a line for you, but I really don't want to debate anyone on this topic. I ask if you do not condone AI usage, that you please close this webpage and move on. 
+
 **Is this an emulator?** No. The game's own code runs natively; only the PS4's system libraries and graphics are replaced.
 
 **Can I use the Japanese or US version?** Not yet. Only the European release (CUSA04909, 01.00) is supported for now.
@@ -81,6 +83,8 @@ Not worth reporting yet: online play not working, other regions or versions bein
 **AMD or Intel graphics?** They should work through Vulkan, but they're barely tested. Reports are very welcome.
 
 **Will it cost anything?** No. It's free, there are no donations, and it never will be sold.
+
+**Why hasn't X been patched yet?** Unfortunately, I can only do so much at once. There is one human and one AI agent working on this. I have been doing all the playtesting and troubleshooting myself, and depending on what I'm working on, it can be quite time consuming. Please give me some patience, and I apologize for any inconvenience. 
 
 ## Credits
 
