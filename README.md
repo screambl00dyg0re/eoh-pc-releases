@@ -13,7 +13,7 @@ An unofficial, free fan port of the PS4 game to Windows. It runs the original ga
 
 ## What this is
 
-Eyes of Heaven never came to PC. This project takes the PS4 version and runs its code directly on your processor (the PS4 uses the same kind of CPU as a PC), with a custom layer standing in for the PS4's system software and the graphics translated to Vulkan. It's not an emulator you load a game into: it's a standalone program built around your copy of the game.
+Eyes of Heaven never came to PC. This project takes the PS4 version and runs its code directly on your processor (the PS4 uses the same kind of CPU as a PC), with a custom layer standing in for the PS4's system software and the graphics translated to Vulkan. Standalone program built around your own copy of the game, no emulation!
 
 It started from [SpartanPort](https://github.com/FelipePrado0/gow3_pc), the native God of War III port, and uses graphics code from [shadPS4](https://github.com/shadps4-emu/shadPS4).
 
