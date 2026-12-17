@@ -4,9 +4,9 @@
 
 An unofficial, free fan port of the PS4 game to Windows. It runs the original game code natively on your PC, at 60 FPS, with modern anti-aliasing and upscaling.
 
-> [!TIP]
-> # ONLINE MULTIPLAYER IS HERE!
-> **Beta 5 adds online play with rollback netcode**: Singles and Doubles (up to 4 players), at 30 or 60 FPS, with friends, invites and a relay server for strict routers. It's open for testing right now, so grab the newest release, start **Play online.bat** and go fight someone. Then tell me how it went!
+## ONLINE MULTIPLAYER IS HERE!
+
+**Beta 5 adds online play with rollback netcode**: Singles and Doubles (up to 4 players), at 30 or 60 FPS, with friends, invites and a relay server for strict routers. It's open for testing right now, so grab the newest release, start **Play online.bat** and go fight someone. Then tell me how it went!
 
 [**Download the latest beta**](../../releases) · [Report a bug](../../issues/new/choose) · [Changelog](../../releases)
 
