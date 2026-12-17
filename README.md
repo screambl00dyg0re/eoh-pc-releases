@@ -4,6 +4,10 @@
 
 An unofficial, free fan port of the PS4 game to Windows. It runs the original game code natively on your PC, at 60 FPS, with modern anti-aliasing and upscaling.
 
+> [!TIP]
+> # ONLINE MULTIPLAYER IS HERE!
+> **Beta 5 adds online play with rollback netcode**: Singles and Doubles (up to 4 players), at 30 or 60 FPS, with friends, invites and a relay server for strict routers. It's open for testing right now, so grab the newest release, start **Play online.bat** and go fight someone. Then tell me how it went!
+
 [**Download the latest beta**](../../releases) · [Report a bug](../../issues/new/choose) · [Changelog](../../releases)
 
 </div>
@@ -33,6 +37,13 @@ It started from [SpartanPort](https://github.com/FelipePrado0/gow3_pc), the nati
 - The voice-line dropouts the game has under emulation are fixed.
 - Two start-up freezes (black screen, endless loading icon) are fixed.
 
+**Online multiplayer (beta)**
+- Rollback netcode, at 30 or 60 FPS (a room with a 30 FPS player plays at 30 for everyone).
+- Singles and Doubles with up to 4 players: Host Match, Quick Match, Custom Match.
+- Friends list and invites.
+- A relay server for players whose routers won't connect to each other, used automatically.
+- Plain on-screen messages when something goes wrong, saying what to do.
+
 **Launcher**
 - Checks your game folder and tells you in plain words if it's the wrong region or version.
 - Undoes the DLC-loader patch found in some dumps, without touching your files.
@@ -59,7 +70,7 @@ This is a beta. Story Mode, Free Battle and the menus are playable with a contro
 Coming up next:
 - Xbox button icons when you play on an Xbox controller
 - A mods folder for costume and color mods
-- Online multiplayer (working in testing), with rollback planned after
+- Online settings in the launcher (for now, use Play online.bat)
 - Smoother story cutscenes at 60 FPS
 
 Known issues are listed with each [release](../../releases).
@@ -68,7 +79,7 @@ Known issues are listed with each [release](../../releases).
 
 In the launcher, click **Report a problem**. It saves a zip on your Desktop. Then [open a bug report](../../issues/new/choose), attach the zip, and say what happened and how to make it happen again. A screenshot or short clip helps a lot for anything visual.
 
-Not worth reporting yet: online play not working, other regions or versions being refused, and the Windows "unsigned program" warning. Those are known.
+Not worth reporting yet: other regions or versions being refused, and the Windows "unsigned program" warning. Those are known. Online problems ARE worth reporting: click Report a problem before you start the game again.
 
 ## FAQ
 
@@ -78,7 +89,7 @@ Not worth reporting yet: online play not working, other regions or versions bein
 
 **Can I use the Japanese or US version?** Not yet. Only the European release (CUSA04909, 01.00) is supported for now.
 
-**Does online work?** Not in the public beta yet. It's being tested separately.
+**Does online work?** Yes! Since beta 5. Start **Play online.bat** instead of Eyes of Heaven.exe, pick a name, then Online battle > Player Match in the game. It's a beta, so please report anything that goes wrong.
 
 **AMD or Intel graphics?** They should work through Vulkan, but they're barely tested. Reports are very welcome.
 
