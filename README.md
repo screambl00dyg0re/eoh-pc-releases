@@ -52,11 +52,26 @@ It started from [SpartanPort](https://github.com/FelipePrado0/gow3_pc), the nati
 - "Report a problem" saves your logs and PC details as one zip (your Windows user name is removed).
 - Tells you when a new version is out.
 
+## Before you start: the game files you need
+
+The port runs your own copy of the European PS4 release, **CUSA04909, version 01.00**. You need the whole extracted game folder, and these have to be in it:
+
+```
+CUSA04909\                 <- choose this folder
+   eboot.bin               <- the game program
+   sce_module\             <- must have libc.prx and libSceFios2.prx in it
+   sce_sys\                <- must have param.sfo in it
+   data\ ...               <- the rest of the game's files
+```
+
+- If `sce_module` or `sce_sys` is missing, the game will not start. They are part of the game, so nothing from the PS4's own system software is needed.
+- A `.pkg` file by itself will not work. The port needs the extracted folder.
+
 ## Getting started
 
 1. Download `EyesOfHeaven-PC-<version>.zip` from [Releases](../../releases).
 2. Extract the whole folder somewhere normal, like `C:\Games\EyesOfHeaven`.
-3. Open `Eyes of Heaven.exe` and point it at your game dump. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the program isn't digitally signed).
+3. Open `Eyes of Heaven.exe` and choose your game folder (the one with `eboot.bin` in it). If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the program isn't digitally signed).
 
 To update, extract the new zip over the old folder. Your saves and settings in the `user` folder stay.
 
