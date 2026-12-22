@@ -83,7 +83,7 @@ The first start and the first fight load slower than later ones. That's normal.
 3. **Host Match** makes a room. **Quick Match** and **Custom Match** join one.
 
 - **Get everyone on the newest version.** If you can't see each other's rooms, check that first.
-- **Friends:** press **Insert** (or R3 + L2 on a controller), then **Game > Friends**. To play with one, make a room and use **Invite a Friend**.
+- **Friends:** press **F1** (or R3 + L2 on a controller), then **Game > Friends**. To play with one, make a room and use **Invite a Friend**.
 - **30 or 60 FPS:** if one player is on 30, the whole room plays at 30, so nobody gets an edge. Don't want that? Turn on **60 FPS players only**.
 - **Strict router?** If you two can't connect directly, the match goes through a relay server by itself. Nothing to set up.
 
@@ -94,7 +94,7 @@ The first start and the first fight load slower than later ones. That's normal.
 | **60 FPS** | With the game's timing fixed to match: fights, the match timer, voice lines, Dual Heat Attacks, cutscenes and menus play at their original pace. The original 30 is still there if you want it. |
 | **Graphics** | 1080p, 1440p or 4K. NVIDIA DLSS, AMD FSR 4 and FSR 3.1, SMAA or FXAA. Up to 16x texture filtering. |
 | **Online** | Rollback netcode, Singles and Doubles, friends, invites, and a relay for strict routers. |
-| **A menu in the game** | Graphics, button mapping, sound, trophies, cheats and more, in ten languages. Press Insert, or R3 + L2. |
+| **A menu in the game** | Graphics, button mapping, sound, trophies, cheats and more, in ten languages. Press F1, or R3 + L2. |
 | **Mods** | Drop `.cpk` mods in the `mods` folder. Your game folder is never changed. |
 | **Cheats** | Gold, unlock everything, full HH gauge and more. Fight cheats switch off online. |
 | **Steam and Discord** | **Add to Steam** in the launcher puts the game in your library with its cover pictures. Discord can show who you're fighting as. |
