@@ -1,0 +1,6 @@
+{
+  "title": "JoJo's Bizarre Adventure: Eyes of Heaven PC port",
+  "description": "An unofficial, free Windows port of the PS4 game. 60 FPS with the game's timing fixed to match, online play for up to 4 players with rollback netcode, DLSS and FSR, a menu in ten languages, trophies and mods. Story Mode and Free Battle are playable. It is a beta. An AI agent helps with the code. No game files are included: you need your own copy of the European release.",
+  "install_notes": "1. You need your own dump of the European PS4 game, CUSA04909 version 01.00, as an extracted folder. 2. Extract the zip somewhere normal, like C:\\Games\\EyesOfHeaven. 3. Open Eyes of Heaven.exe and choose your game folder.",
+  "art": "pictures/social-preview.jpg"
+}
