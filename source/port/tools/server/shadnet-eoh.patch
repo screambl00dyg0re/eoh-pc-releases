@@ -1,0 +1,1082 @@
+diff --git a/src/abuse_limits.h b/src/abuse_limits.h
+new file mode 100644
+index 0000000..c7d4a2c
+--- /dev/null
++++ b/src/abuse_limits.h
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// eoh: limits for a server that anyone on the internet can reach. Everything is counted per IP address, in memory
++// only. Connections from the server's own computer (127.x) are not limited: one-PC tests and the admin tools.
++#pragma once
++#include <QDateTime>
++#include <QHash>
++#include <QHostAddress>
++#include <QMutex>
++#include <QPair>
++#include <QString>
++#include "protocol.h"
++
++class AbuseLimits {
++public:
++    enum Kind { CreateTry, CreateHour, CreateDay, LoginTry, LoginFail, KindCount };
++
++    // "::ffff:1.2.3.4" is the IPv4 address 1.2.3.4.
++    static QString Ip(const QHostAddress& address) {
++        bool v4 = false;
++        const quint32 ip = address.toIPv4Address(&v4);
++        return v4 ? QHostAddress(ip).toString() : address.toString();
++    }
++
++    // One more connection from ip; false: refuse it (then Disconnected must not be called).
++    // Those that have not signed in have their own, smaller share, so strangers cannot take the players' places.
++    bool Connected(const QString& ip) {
++        QMutexLocker lk(&m_mutex);
++        const Open open = m_connections.value(ip);
++        if (!Own(ip) && (m_open.all >= MaxConnections || m_open.waiting >= MaxWaiting ||
++                         open.all >= MaxConnectionsPerIp || open.waiting >= MaxWaitingPerIp))
++            return false;
++        ++m_open.all;
++        ++m_open.waiting;
++        Open& mine = m_connections[ip];
++        ++mine.all;
++        ++mine.waiting;
++        return true;
++    }
++    void SignedIn(const QString& ip) {
++        QMutexLocker lk(&m_mutex);
++        const auto it = m_connections.find(ip);
++        if (it == m_connections.end())
++            return;
++        --m_open.waiting;
++        --it->waiting;
++    }
++    void Disconnected(const QString& ip, bool signedIn) {
++        QMutexLocker lk(&m_mutex);
++        const auto it = m_connections.find(ip);
++        if (it == m_connections.end())
++            return;
++        --m_open.all;
++        if (!signedIn) {
++            --m_open.waiting;
++            --it->waiting;
++        }
++        if (--it->all <= 0)
++            m_connections.erase(it);
++    }
++
++    // Two players in one home (same outside address) may know each other's home-network address; others need not.
++    // A server in a player's own home sees that home as private addresses.
++    static bool SameHome(const QString& a, const QString& b) {
++        const QHostAddress x(Ip(QHostAddress(a))), y(Ip(QHostAddress(b)));
++        return !x.isNull() && (x == y || (Private(x) && Private(y)));
++    }
++
++    // True while ip has not used up its share of kind.
++    bool Below(Kind kind, const QString& ip) {
++        QMutexLocker lk(&m_mutex);
++        return Own(ip) || Count(kind, ip) < Rule(kind).first;
++    }
++    void Add(Kind kind, const QString& ip) {
++        if (Own(ip))
++            return;
++        QMutexLocker lk(&m_mutex);
++        const qint64 now = QDateTime::currentSecsSinceEpoch();
++        if (m_windows.size() >= 20000)
++            m_windows.removeIf([now](const auto& it) { return it.value().second <= now; });
++        auto& w = m_windows[{int(kind), ip}];
++        if (w.second <= now)
++            w = {0, now + Rule(kind).second};
++        ++w.first;
++    }
++    // New accounts from everyone together in a day: keeps a flood from many addresses from filling the disk.
++    bool TakeAccountOfTheDay() {
++        QMutexLocker lk(&m_mutex);
++        const qint64 now = QDateTime::currentSecsSinceEpoch();
++        if (m_dayEnds <= now) {
++            m_dayEnds = now + 86400;
++            m_dayAccounts = 0;
++        }
++        return ++m_dayAccounts <= MaxAccountsPerDay;
++    }
++
++    // A home with several players needs a few connections each; a session costs a thread and a database handle.
++    static constexpr int MaxConnections = 300, MaxConnectionsPerIp = 24, MaxAccountsPerDay = 1000;
++    static constexpr int MaxWaiting = 150, MaxWaitingPerIp = 8; // of those, not signed in yet
++    static constexpr int SignInSeconds = 20;                // a connection that has not signed in by then is closed
++    static constexpr quint32 MaxPacketBeforeSignIn = 65536; // signing in and making an account need far less
++    // After signing in: only a score's or a title's saved data is ever large.
++    static quint32 MaxPacketFor(quint16 command) {
++        const auto cmd = static_cast<CommandType>(command);
++        return cmd == CommandType::RecordScoreData ? 1024 * 1024 : 256 * 1024;
++    }
++    // What a player can store here for ever. Eyes of Heaven keeps 36 bytes in one slot; nobody may fill the disk.
++    static bool OurTitle(const QByteArray& comId) { return comId == "NPWR09694_00"; }
++    static constexpr int MaxSavedData = 16 * 1024, MaxSlot = 63, MaxScoreInfo = 256, MaxScoreComment = 256;
++    static constexpr quint32 MaxBoard = 255;
++    static constexpr int MaxCharacter = 255, MaxVirtualUsers = 64;
++    // Session invitations and shared items (web part), per player; the oldest one goes when there is one more.
++    static constexpr int MaxInvitationData = 64 * 1024, MaxInvitees = 16, MaxInvitations = 32, MaxSharedItems = 20;
++    static constexpr qint64 InvitationSeconds = 86400;
++    static constexpr int MaxScoreIds = 256;    // the PS4 asks for 101 players at most
++    static constexpr quint32 MaxGroups = 255;  // a group's number is one byte
++
++private:
++    struct Open {
++        int all = 0, waiting = 0;
++    };
++    static bool Private(const QHostAddress& a) {
++        const quint32 ip = a.toIPv4Address();
++        return a.isLoopback() || (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8;
++    }
++    static bool Own(const QString& ip) {
++        return ip.startsWith(QLatin1String("127.")) || ip == QLatin1String("::1");
++    }
++    // How many, in how many seconds.
++    static QPair<int, int> Rule(Kind kind) {
++        switch (kind) {
++        case CreateTry:
++            return {30, 3600};
++        case CreateHour:
++            return {5, 3600};
++        case CreateDay:
++            return {10, 86400};
++        case LoginTry:
++            return {120, 600};
++        default:
++            return {20, 600}; // LoginFail
++        }
++    }
++    int Count(Kind kind, const QString& ip) const {
++        const auto it = m_windows.constFind({int(kind), ip});
++        return it == m_windows.constEnd() || it->second <= QDateTime::currentSecsSinceEpoch() ? 0 : it->first;
++    }
++    QMutex m_mutex;
++    QHash<QString, Open> m_connections;
++    Open m_open;
++    QHash<QPair<int, QString>, QPair<int, qint64>> m_windows; // count, end of the window
++    qint64 m_dayEnds = 0;
++    int m_dayAccounts = 0;
++};
+diff --git a/src/client_session.cpp b/src/client_session.cpp
+index 2138c6c..14e7eb6 100644
+--- a/src/client_session.cpp
++++ b/src/client_session.cpp
+@@ -41,7 +41,8 @@ bool DeleteAccountAndArtifacts(Database& db, SharedState* shared, int64_t userId
+ 
+ ClientSession::ClientSession(QTcpSocket* socket, SharedState* shared, const QString& dbPath,
+                              bool isSsl, QObject* parent)
+-    : QObject(parent), m_socket(socket), m_isSsl(isSsl), m_shared(shared),
++    : QObject(parent), m_socket(socket), m_ip(AbuseLimits::Ip(socket->peerAddress())), m_isSsl(isSsl),
++      m_shared(shared),
+       m_db(std::make_unique<Database>(QString("sess_%1").arg(reinterpret_cast<quintptr>(this)))) {
+     m_socket->setParent(this);
+     m_db->Open(dbPath);
+@@ -49,7 +50,9 @@ ClientSession::ClientSession(QTcpSocket* socket, SharedState* shared, const QStr
+     connect(m_socket, &QTcpSocket::readyRead, this, &ClientSession::OnReadyRead);
+     connect(m_socket, &QTcpSocket::disconnected, this, &ClientSession::OnDisconnected);
+ }
+-ClientSession::~ClientSession() {}
++ClientSession::~ClientSession() {
++    m_shared->limits.Disconnected(m_ip, m_authenticated); // eoh
++}
+ 
+ void ClientSession::Start() {
+     // Send ServerInfo packet
+@@ -62,6 +65,12 @@ void ClientSession::Start() {
+     m_socket->write(si);
+     m_socket->flush();
+ 
++    // eoh: every connection costs a thread; one that never signs in must not keep it.
++    QTimer::singleShot(AbuseLimits::SignInSeconds * 1000, this, [this]() {
++        if (!m_authenticated)
++            m_socket->abort();
++    });
++
+     const char* mode = m_isSsl ? "TLS" : "plain";
+     qInfo() << "Client connected (" << mode << ") from" << m_socket->peerAddress().toString();
+ }
+@@ -70,6 +79,8 @@ void ClientSession::OnReadyRead() {
+     m_readBuf.append(m_socket->readAll());
+ 
+     while (m_readBuf.size() >= static_cast<int>(HEADER_SIZE)) {
++        if (m_socket->state() != QAbstractSocket::ConnectedState)
++            return; // eoh: closed by the packet before
+         // Parse header
+         const uint8_t* hdr = reinterpret_cast<const uint8_t*>(m_readBuf.constData());
+ 
+@@ -89,9 +100,12 @@ void ClientSession::OnReadyRead() {
+         uint64_t pktId;
+         std::memcpy(&pktId, hdr + 7, 8);
+ 
+-        if (pktSize > MAX_PACKET_SIZE) {
+-            qWarning() << "Oversized packet" << pktSize;
+-            m_socket->disconnectFromHost();
++        // eoh: a size below the header's own never got past this packet (an endless loop).
++        if (pktSize < HEADER_SIZE || pktSize > MAX_PACKET_SIZE ||
++            (!m_authenticated && pktSize > AbuseLimits::MaxPacketBeforeSignIn) ||
++            pktSize > AbuseLimits::MaxPacketFor(command)) {
++            qWarning() << "Packet of a wrong size" << pktSize << "from" << m_ip;
++            m_socket->abort();
+             return;
+         }
+         if (m_readBuf.size() < static_cast<int>(pktSize))
+@@ -174,7 +188,9 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
+     // Terminate is always allowed regardless of auth state.
+     // Send the reply first, then close — client expects the reply byte.
+     if (cmd == CommandType::Terminate) {
+-        QMetaObject::invokeMethod(m_socket, "disconnectFromHost", Qt::QueuedConnection);
++        // eoh: by its name Qt 6 finds no such slot ("No such method"), so nothing was closed.
++        QMetaObject::invokeMethod(
++            m_socket, [s = m_socket]() { s->disconnectFromHost(); }, Qt::QueuedConnection);
+         return ErrorType::NoError;
+     }
+ 
+@@ -194,6 +210,8 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
+     // ComId; peek it (non-consuming) so the handler's own parse is undisturbed.
+     if (LeadsWithComId(cmd)) {
+         const QByteArray cid = se.peekBytes(12);
++        if (!AbuseLimits::OurTitle(cid)) // eoh: this server keeps nothing for other games
++            return ErrorType::NotFound;
+         if (cid.size() == 12) {
+             const QString comId = QString::fromLatin1(cid.constData(), cid.size());
+             if (!comId.isEmpty()) {
+@@ -223,7 +241,8 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
+     // Authenticated commands.
+     switch (cmd) {
+     case CommandType::Login:
+-        return CmdLogin(se, reply);
++        // eoh: a second sign-in on one connection left the first name's entry behind, pointing at a closed session.
++        return ErrorType::LoginAlreadyLoggedIn;
+     case CommandType::Create:
+         return CmdCreate(se, reply);
+     case CommandType::Delete:
+@@ -506,6 +525,7 @@ void ClientSession::CleanupOnDisconnect() {
+ 
+     // Leave any matchmaking room before tearing down the client entry
+     CleanupMatchingOnDisconnect();
++    ForgetUdpAddress(); // eoh
+     m_shared->ReleaseMatching2Slot(m_info.userId);
+ 
+     // A user's joined-session state is linked to presence: going offline
+diff --git a/src/client_session.h b/src/client_session.h
+index f2dc23c..c836f4c 100644
+--- a/src/client_session.h
++++ b/src/client_session.h
+@@ -19,6 +19,7 @@
+ #include <QStringList>
+ #include <QTcpSocket>
+ #include <database.h>
++#include "abuse_limits.h"
+ #include "auth_code_store.h"
+ #include "config.h"
+ #include "matching_types.h"
+@@ -35,6 +36,7 @@ class ClientVersionsService;
+ class ClientVersionRules;
+ 
+ struct SharedState {
++    AbuseLimits limits; // eoh
+     WorldsService* worlds = nullptr;
+     ScoreboardsService* scoreboards = nullptr;
+     ClientVersionsService* clientVersions = nullptr;
+@@ -392,8 +394,11 @@ private:
+     void CleanupMatchingOnDisconnect();
+     void ResetMatchingRoomState(uint64_t roomId);
+     void GetSelfSignalingAddr(QString& addr, uint16_t& port) const;
++    void GetSelfLocalAddr(QString& addr, uint16_t& port) const; // eoh: home-network address
++    void ForgetUdpAddress();                                    // eoh
+ 
+     QTcpSocket* m_socket;
++    const QString m_ip; // eoh: where it connects from
+     bool m_isSsl = true;
+     SharedState* m_shared;
+     bool m_authenticated = false;
+diff --git a/src/cmd_account.cpp b/src/cmd_account.cpp
+index ce7f5e7..e2cd421 100644
+--- a/src/cmd_account.cpp
++++ b/src/cmd_account.cpp
+@@ -4,6 +4,7 @@
+ #include <tuple>
+ #include <QDateTime>
+ #include <QDebug>
++#include <QRandomGenerator>
+ #include <QTimer>
+ #include "avatar.h"
+ #include "client_session.h"
+@@ -26,6 +27,15 @@ ErrorType ClientSession::CmdCreate(StreamExtractor& data, QByteArray& reply) {
+     QString email = QString::fromStdString(req.email());
+     QString secretKey = QString::fromStdString(req.secret_key());
+ 
++    // eoh: a few new accounts per home and hour; see abuse_limits.h.
++    AbuseLimits& limits = m_shared->limits;
++    if (!limits.Below(AbuseLimits::CreateTry, m_ip) || !limits.Below(AbuseLimits::CreateHour, m_ip) ||
++        !limits.Below(AbuseLimits::CreateDay, m_ip)) {
++        qWarning() << "Too many new accounts from" << m_ip;
++        return ErrorType::TooSoon;
++    }
++    limits.Add(AbuseLimits::CreateTry, m_ip);
++
+     // Check registration secret key before anything else.
+     if (!m_shared->config->IsRegistrationAllowed(secretKey))
+         return ErrorType::Unauthorized;
+@@ -44,6 +54,14 @@ ErrorType ClientSession::CmdCreate(StreamExtractor& data, QByteArray& reply) {
+             return ErrorType::CreationBannedEmailProvider;
+     }
+ 
++    if (email.size() > 254 || password.size() > 128) // eoh
++        return ErrorType::InvalidInput;
++    if (m_db->GetUserId(npid)) // eoh: a taken name does not use up the day's accounts
++        return ErrorType::CreationExistingUsername;
++    if (!limits.TakeAccountOfTheDay()) {
++        qWarning() << "Too many new accounts today; refused" << npid << "from" << m_ip;
++        return ErrorType::TooSoon;
++    }
+     auto err = m_db->CreateAccount(npid, password, Avatar::DefaultName(), email);
+     if (err) {
+         switch (*err) {
+@@ -56,6 +74,8 @@ ErrorType ClientSession::CmdCreate(StreamExtractor& data, QByteArray& reply) {
+         }
+     }
+ 
++    limits.Add(AbuseLimits::CreateHour, m_ip);
++    limits.Add(AbuseLimits::CreateDay, m_ip);
+     qInfo() << "Account created:" << npid;
+     return ErrorType::NoError;
+ }
+@@ -72,9 +92,18 @@ ErrorType ClientSession::CmdLogin(StreamExtractor& data, QByteArray& reply) {
+     QString npid = QString::fromStdString(req.npid());
+     QString token = QString::fromStdString(req.token());
+ 
++    // eoh: guessing passwords, and the work each guess costs the server.
++    AbuseLimits& limits = m_shared->limits;
++    if (!limits.Below(AbuseLimits::LoginTry, m_ip) || !limits.Below(AbuseLimits::LoginFail, m_ip)) {
++        qWarning() << "Too many sign-ins from" << m_ip;
++        return ErrorType::TooSoon;
++    }
++    limits.Add(AbuseLimits::LoginTry, m_ip);
++
+     bool checkToken = m_shared->config->IsEmailValidated();
+     auto userOpt = m_db->CheckUser(npid, QString::fromStdString(req.password()), token, checkToken);
+     if (!userOpt) {
++        limits.Add(AbuseLimits::LoginFail, m_ip);
+         qWarning() << "Login failed for" << npid;
+         return ErrorType::LoginInvalidPassword;
+     }
+@@ -111,6 +140,7 @@ ErrorType ClientSession::CmdLogin(StreamExtractor& data, QByteArray& reply) {
+     m_info.statAgent = user.statAgent;
+     m_info.banned = user.banned;
+     m_authenticated = true;
++    m_shared->limits.SignedIn(m_ip); // eoh
+ 
+     m_matching.titleId = QString::fromStdString(req.title_id());
+     {
+@@ -126,6 +156,20 @@ ErrorType ClientSession::CmdLogin(StreamExtractor& data, QByteArray& reply) {
+     pb.set_avatar_url(user.avatarUrl.toStdString());
+     pb.set_user_id(static_cast<uint64_t>(user.userId));
+ 
++    // eoh: from now on this session, and nobody else, sets this player's UDP address.
++    {
++        MatchingSharedState::UdpOwner owner;
++        owner.session = this;
++        owner.ip = m_ip;
++        owner.token.resize(MatchingSharedState::UdpTokenSize);
++        QRandomGenerator::system()->generate(owner.token.begin(), owner.token.end());
++        pb.set_udp_token(owner.token.constData(), static_cast<size_t>(owner.token.size()));
++        QWriteLocker lk(&m_shared->matching.udpLock);
++        m_shared->matching.udpExt.remove(m_info.npid);
++        m_shared->matching.udpLocal.remove(m_info.npid);
++        m_shared->matching.udpOwners.insert(m_info.npid, owner);
++    }
++
+     {
+         QReadLocker lk(&m_shared->clientsLock);
+         for (const auto& [friendId, friendNpid] : rels.friends) {
+@@ -215,7 +259,8 @@ void ClientSession::RegisterOnline() {
+                 this, [this, roomId]() { ResetMatchingRoomState(roomId); }, Qt::QueuedConnection);
+         };
+         entry.disconnect = [this]() {
+-            QMetaObject::invokeMethod(m_socket, "disconnectFromHost", Qt::QueuedConnection);
++            QMetaObject::invokeMethod(
++                m_socket, [s = m_socket]() { s->disconnectFromHost(); }, Qt::QueuedConnection);
+         };
+         if (!m_info.statAgent) {
+             entry.recheckVersion = [this]() {
+@@ -331,7 +376,8 @@ ErrorType ClientSession::CmdDelete(StreamExtractor& data) {
+             drop();
+     }
+ 
+-    QMetaObject::invokeMethod(m_socket, "disconnectFromHost", Qt::QueuedConnection);
++    QMetaObject::invokeMethod(
++        m_socket, [s = m_socket]() { s->disconnectFromHost(); }, Qt::QueuedConnection);
+     return ErrorType::NoError;
+ }
+ 
+diff --git a/src/cmd_matching.cpp b/src/cmd_matching.cpp
+index 7eb1a5c..21c29a7 100644
+--- a/src/cmd_matching.cpp
++++ b/src/cmd_matching.cpp
+@@ -228,7 +228,8 @@ static shadnet::MatchingRoomDataInternal BuildRoomDataInternal(const Room& room)
+     return pb;
+ }
+ 
+-static shadnet::MatchingRoomMemberData BuildRoomMemberData(const RoomMember& member) {
++// eoh: withLocal is for a player in the same home only.
++static shadnet::MatchingRoomMemberData BuildRoomMemberData(const RoomMember& member, bool withLocal) {
+     shadnet::MatchingRoomMemberData pb;
+     pb.set_npid(member.npid.toStdString());
+     pb.set_member_id(member.memberId);
+@@ -240,6 +241,10 @@ static shadnet::MatchingRoomMemberData BuildRoomMemberData(const RoomMember& mem
+     pb.set_flag_attr(member.flagAttr);
+     pb.set_addr(member.addr.toStdString());
+     pb.set_port(member.port);
++    if (withLocal && !member.localAddr.isEmpty()) {
++        pb.set_local_addr(member.localAddr.toStdString());
++        pb.set_local_port(member.localPort);
++    }
+     pb.set_group_id(member.groupId);
+     pb.set_account_id(static_cast<uint64_t>(member.userId));
+     pb.set_platform(member.platform);
+@@ -259,7 +264,8 @@ static shadnet::CreateJoinRoomResponse BuildCreateJoinResponse(const Room& room,
+     QList<uint16_t> memberIds = room.members.keys();
+     std::sort(memberIds.begin(), memberIds.end());
+     for (uint16_t mid : memberIds)
+-        *pb.add_members() = BuildRoomMemberData(room.members[mid]);
++        *pb.add_members() = BuildRoomMemberData(
++            room.members[mid], mid == me.memberId || AbuseLimits::SameHome(room.members[mid].addr, me.addr));
+     pb.set_me_member_id(me.memberId);
+     pb.set_owner_member_id(room.ownerMemberId);
+     return pb;
+@@ -368,11 +374,23 @@ void ClientSession::SendRoomMemberEvent(uint64_t roomId, uint32_t event, uint32_
+     pb.set_room_id(roomId);
+     pb.set_event(event);
+     pb.set_event_cause(cause);
+-    *pb.mutable_member() = BuildRoomMemberData(member);
+-    QByteArray payload;
++    *pb.mutable_member() = BuildRoomMemberData(member, false);
++    QByteArray payload, homePayload;
+     appendProto(payload, pb);
+-    NotifyRoomMembers(NotificationType::RoomEvent, payload, m_matching.matchingKey, roomId,
+-                      excludeNpid);
++    *pb.mutable_member() = BuildRoomMemberData(member, true);
++    appendProto(homePayload, pb);
++    QVector<QPair<QString, bool>> targets; // eoh: who, and whether in the same home as member
++    {
++        QReadLocker lk(&m_shared->matching.roomsLock);
++        const auto roomIt = m_shared->matching.rooms.constFind({m_matching.matchingKey, roomId});
++        if (roomIt == m_shared->matching.rooms.constEnd())
++            return;
++        for (const auto& m : roomIt->members)
++            if (m.npid != excludeNpid)
++                targets.append({m.npid, AbuseLimits::SameHome(m.addr, member.addr)});
++    }
++    for (const auto& [npid, home] : targets)
++        SendMatchingNotification(NotificationType::RoomEvent, home ? homePayload : payload, npid);
+ }
+ 
+ void ClientSession::SendRoomEventToTarget(uint64_t roomId, uint32_t event, uint32_t cause,
+@@ -403,6 +421,27 @@ void ClientSession::GetSelfSignalingAddr(QString& addr, uint16_t& port) const {
+         addr = m_socket->peerAddress().toString();
+ }
+ 
++void ClientSession::GetSelfLocalAddr(QString& addr, uint16_t& port) const {
++    addr.clear();
++    port = 0;
++    QReadLocker lk(&m_shared->matching.udpLock);
++    auto it = m_shared->matching.udpLocal.find(m_info.npid);
++    if (it != m_shared->matching.udpLocal.end()) {
++        addr = it.value().first;
++        port = it.value().second;
++    }
++}
++
++void ClientSession::ForgetUdpAddress() {
++    QWriteLocker lk(&m_shared->matching.udpLock);
++    const auto it = m_shared->matching.udpOwners.constFind(m_info.npid);
++    if (it == m_shared->matching.udpOwners.constEnd() || it->session != this)
++        return;
++    m_shared->matching.udpOwners.erase(it);
++    m_shared->matching.udpExt.remove(m_info.npid);
++    m_shared->matching.udpLocal.remove(m_info.npid);
++}
++
+ void ClientSession::ResetMatchingRoomState(uint64_t roomId) {
+     if (roomId == 0 || m_matching.roomId != roomId)
+         return;
+@@ -479,6 +518,8 @@ ErrorType ClientSession::CmdCreateRoom(StreamExtractor& data, QByteArray& reply)
+     const uint32_t groupCount = req.group_configs_size() > 0
+                                     ? static_cast<uint32_t>(req.group_configs_size())
+                                     : req.group_config_count();
++    if (groupCount > AbuseLimits::MaxGroups) // eoh: one number here could use up all memory
++        return ErrorType::Malformed;
+     const QByteArray joinGroupLabel =
+         QByteArray(req.join_group_label().data(), static_cast<int>(req.join_group_label().size()));
+     for (uint32_t g = 0; g < groupCount; ++g) {
+@@ -517,6 +558,7 @@ ErrorType ClientSession::CmdCreateRoom(StreamExtractor& data, QByteArray& reply)
+     owner.npid = m_info.npid;
+     owner.avatarUrl = m_info.avatarUrl;
+     GetSelfSignalingAddr(owner.addr, owner.port);
++    GetSelfLocalAddr(owner.localAddr, owner.localPort);
+     owner.joinDate = MatchingTimestampUsec();
+     owner.teamId = static_cast<uint8_t>(req.team_id());
+     owner.flagAttr = Matching2::ORBIS_NP_MATCHING2_ROOMMEMBER_FLAG_ATTR_OWNER;
+@@ -597,6 +639,10 @@ ErrorType ClientSession::CmdCreateRoom(StreamExtractor& data, QByteArray& reply)
+ 
+     RecomputeRoomSlotCounts(room);
+ 
++    // eoh: a player is in one room at a time. Rooms made and never left stayed for ever.
++    if (m_matching.roomId != 0)
++        DoLeaveRoom(m_matching.roomId);
++
+     m_matching.roomId = rid;
+     m_matching.myMemberId = memberId;
+     m_matching.isRoomOwner = true;
+@@ -644,6 +690,7 @@ ErrorType ClientSession::CmdJoinRoom(StreamExtractor& data, QByteArray& reply) {
+         return ErrorType::Malformed;
+ 
+     uint64_t roomId = req.room_id();
++    const uint64_t previousRoom = m_matching.roomId; // eoh
+ 
+     uint16_t myMemberId = 0;
+     uint16_t maxSlot = 0;
+@@ -670,6 +717,7 @@ ErrorType ClientSession::CmdJoinRoom(StreamExtractor& data, QByteArray& reply) {
+         joiner.npid = m_info.npid;
+         joiner.avatarUrl = m_info.avatarUrl;
+         GetSelfSignalingAddr(joiner.addr, joiner.port);
++        GetSelfLocalAddr(joiner.localAddr, joiner.localPort);
+         for (const auto& id : req.blocked_online_ids())
+             joiner.blockedUsers.append(QString::fromStdString(id));
+         for (const auto id : req.blocked_account_ids())
+@@ -722,6 +770,9 @@ ErrorType ClientSession::CmdJoinRoom(StreamExtractor& data, QByteArray& reply) {
+         appendProto(reply, rep);
+     }
+ 
++    if (previousRoom != 0 && previousRoom != roomId)
++        DoLeaveRoom(previousRoom); // eoh: one room at a time
++
+     qInfo() << "Room" << roomId << m_info.npid << "joined mid=" << myMemberId;
+ 
+     // MemberJoined to existing members (0x1101)
+@@ -1191,6 +1242,20 @@ ErrorType ClientSession::CmdRequestSignalingInfos(StreamExtractor& data, QByteAr
+ 
+     QString targetNpid = QString::fromStdString(req.target_npid());
+ 
++    // eoh: a player's address is only for the players in the same room.
++    {
++        QReadLocker lk(&m_shared->matching.roomsLock);
++        bool together = false;
++        for (auto it = m_shared->matching.rooms.constBegin(); it != m_shared->matching.rooms.constEnd() && !together;
++             ++it)
++            together = it.key().first == m_matching.matchingKey && it.value().findByNpid(m_info.npid) &&
++                       it.value().findByNpid(targetNpid);
++        if (!together) {
++            qInfo() << "RequestSignalingInfos:" << m_info.npid << "->" << targetNpid << "refused: not in one room";
++            return ErrorType::NotFound;
++        }
++    }
++
+     QString targetIp;
+     uint16_t targetPort = 0;
+     {
+@@ -1241,6 +1306,17 @@ ErrorType ClientSession::CmdRequestSignalingInfos(StreamExtractor& data, QByteAr
+     rep.set_target_ip(targetIp.toStdString());
+     rep.set_target_port(targetPort);
+     rep.set_target_member_id(targetMemberId);
++    QString myIp;
++    uint16_t myPort = 0;
++    GetSelfSignalingAddr(myIp, myPort);
++    if (AbuseLimits::SameHome(myIp, targetIp)) { // eoh
++        QReadLocker lk(&m_shared->matching.udpLock);
++        auto it = m_shared->matching.udpLocal.find(targetNpid);
++        if (it != m_shared->matching.udpLocal.end()) {
++            rep.set_target_local_ip(it->first.toStdString());
++            rep.set_target_local_port(it->second);
++        }
++    }
+     appendProto(reply, rep);
+ 
+     return ErrorType::NoError;
+@@ -1453,7 +1529,7 @@ ErrorType ClientSession::CmdSetRoomMemberDataInternal(StreamExtractor& data, QBy
+                 QByteArray(attr.data().data(), static_cast<int>(attr.data().size()));
+             member->memberBinAttr.updateDate = now;
+         }
+-        updatedMember = BuildRoomMemberData(*member);
++        updatedMember = BuildRoomMemberData(*member, false); // eoh: goes to everyone
+ 
+         qInfo() << "SetRoomMemberDataInternal: room=" << roomId << "member=" << memberId
+                 << "team=" << member->teamId << "flags=" << Qt::hex << member->flagAttr
+@@ -1613,9 +1689,7 @@ void ClientSession::DoLeaveRoom(uint64_t roomId) {
+ // ── Disconnect cleanup ────────────────────────────────────────────────────────
+ 
+ void ClientSession::CleanupMatchingOnDisconnect() {
+-    if (!m_matching.initialized)
+-        return;
+-
++    // eoh: also after ContextStop; the room stayed for ever then.
+     if (m_matching.roomId != 0)
+         DoLeaveRoom(m_matching.roomId);
+ 
+diff --git a/src/cmd_score.cpp b/src/cmd_score.cpp
+index 4041c64..17775ad 100644
+--- a/src/cmd_score.cpp
++++ b/src/cmd_score.cpp
+@@ -26,6 +26,9 @@ ErrorType ClientSession::CmdGetBoardInfos(StreamExtractor& data, QByteArray& rep
+     if (data.error())
+         return ErrorType::Malformed;
+ 
++    if (boardId > AbuseLimits::MaxBoard) // eoh: asking makes the board
++        return ErrorType::NotFound;
++
+     auto sdb = scoreDb(m_db.get());
+     auto cfg = sdb.GetBoard(comIdStr(comId), boardId, true);
+     if (!cfg)
+@@ -50,6 +53,10 @@ ErrorType ClientSession::CmdRecordScore(StreamExtractor& data, QByteArray& reply
+     if (!decodeProto(req, data) || data.error())
+         return ErrorType::Malformed;
+ 
++    if (req.boardid() > AbuseLimits::MaxBoard || req.pcid() < 0 || req.pcid() > AbuseLimits::MaxCharacter ||
++        req.data().size() > AbuseLimits::MaxScoreInfo || req.comment().size() > AbuseLimits::MaxScoreComment)
++        return ErrorType::InvalidInput; // eoh: every new board and character is a row for ever
++
+     QString cid = comIdStr(comId);
+     auto sdb = scoreDb(m_db.get());
+     auto cfg = sdb.GetBoard(cid, req.boardid(), true);
+@@ -213,6 +220,9 @@ ErrorType ClientSession::CmdGetScoreNpid(StreamExtractor& data, QByteArray& repl
+     if (!decodeProto(req, data) || data.error())
+         return ErrorType::Malformed;
+ 
++    if (req.npids_size() > AbuseLimits::MaxScoreIds) // eoh
++        return ErrorType::InvalidInput;
++
+     QString cid = comIdStr(comId);
+     auto sdb = scoreDb(m_db.get());
+ 
+@@ -239,6 +249,9 @@ ErrorType ClientSession::CmdGetScoreAccountId(StreamExtractor& data, QByteArray&
+     if (!decodeProto(req, data) || data.error())
+         return ErrorType::Malformed;
+ 
++    if (req.ids_size() > AbuseLimits::MaxScoreIds) // eoh
++        return ErrorType::InvalidInput;
++
+     QVector<QPair<int64_t, int32_t>> ids;
+     ids.reserve(req.ids_size());
+     for (const auto& e : req.ids()) {
+diff --git a/src/cmd_tus.cpp b/src/cmd_tus.cpp
+index 7089738..d9c1af3 100644
+--- a/src/cmd_tus.cpp
++++ b/src/cmd_tus.cpp
+@@ -5,6 +5,7 @@
+ #include <vector>
+ #include <QDebug>
+ #include <QSqlDatabase>
++#include <QSqlQuery>
+ #include "client_session.h"
+ #include "proto_utils.h"
+ #include "score_types.h" // ShadNetTimestamp()
+@@ -14,6 +15,22 @@
+ static constexpr uint32_t TusMaxSelectedFriends = 100;
+ static constexpr int TusMaxSlotsPerRequest = 64;
+ static constexpr int TusMaxUsersPerRequest = 101;
++// eoh: virtual users belong to nobody, so anyone could make new ones for ever.
++static bool TooManyVirtualUsers(QSqlDatabase db, const std::string& name) {
++    if (name.empty())
++        return false;
++    if (name.size() > 16)
++        return true;
++    QSqlQuery q(db);
++    q.prepare("SELECT COUNT(*) FROM (SELECT virtual_user FROM tus_vuser_data WHERE virtual_user<>? UNION "
++              "SELECT virtual_user FROM tus_vuser_variable WHERE virtual_user<>?)");
++    q.addBindValue(QString::fromStdString(name));
++    q.addBindValue(QString::fromStdString(name));
++    return !q.exec() || !q.next() || q.value(0).toInt() >= AbuseLimits::MaxVirtualUsers;
++}
++static bool BadSlot(int32_t slot) { // eoh
++    return slot < 0 || slot > AbuseLimits::MaxSlot;
++}
+ 
+ static TusDb tusDb(Database* db) {
+     return TusDb(db->Conn());
+@@ -84,6 +101,10 @@ ErrorType ClientSession::CmdTusSetData(StreamExtractor& data) {
+     if (!decodeProto(req, data) || data.error()) {
+         return ErrorType::Malformed;
+     }
++    // eoh: a player keeps a few small things here.
++    if (TooManyVirtualUsers(m_db->Conn(), req.virtualuser()) || BadSlot(req.slotid()) || req.data().size() > AbuseLimits::MaxSavedData ||
++        req.info().size() > AbuseLimits::MaxSavedData)
++        return ErrorType::InvalidInput;
+     auto tdb = tusDb(m_db.get());
+     const QString cid = tusComId(comId);
+     const QByteArray blob(req.data().data(), static_cast<int>(req.data().size()));
+@@ -225,6 +246,9 @@ ErrorType ClientSession::CmdTusSetMultiSlotVariable(StreamExtractor& data) {
+     if (req.slotids_size() != req.values_size()) {
+         return ErrorType::Malformed;
+     }
++    // eoh: a player keeps a few small things here.
++    if (TooManyVirtualUsers(m_db->Conn(), req.virtualuser()) || std::any_of(req.slotids().begin(), req.slotids().end(), BadSlot))
++        return ErrorType::InvalidInput;
+     auto tdb = tusDb(m_db.get());
+     const uint64_t now = ShadNetTimestamp();
+     // Targeting precedence: virtualUser (tus_vuser_variable) > ownerAccountId > ownerNpId/self.
+@@ -348,6 +372,9 @@ ErrorType ClientSession::CmdTusTryAndSetVariable(StreamExtractor& data, QByteArr
+     if (req.opetype() < 1 || req.opetype() > 6) {
+         return ErrorType::Invalid;
+     }
++    // eoh: a player keeps a few small things here.
++    if (TooManyVirtualUsers(m_db->Conn(), req.virtualuser()) || BadSlot(req.slotid()))
++        return ErrorType::InvalidInput;
+     auto tdb = tusDb(m_db.get());
+ 
+     int64_t owner = 0;
+@@ -467,6 +494,9 @@ ErrorType ClientSession::CmdTusAddAndGetVariable(StreamExtractor& data, QByteArr
+     if (!decodeProto(req, data) || data.error()) {
+         return ErrorType::Malformed;
+     }
++    // eoh: a player keeps a few small things here.
++    if (TooManyVirtualUsers(m_db->Conn(), req.virtualuser()) || BadSlot(req.slotid()))
++        return ErrorType::InvalidInput;
+     auto tdb = tusDb(m_db.get());
+ 
+     // Resolve write target. Virtual user wins; then account id (must be self);
+diff --git a/src/game_custom_data_db.cpp b/src/game_custom_data_db.cpp
+index c2f8650..1dc68a6 100644
+--- a/src/game_custom_data_db.cpp
++++ b/src/game_custom_data_db.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-FileCopyrightText: Copyright 2026 shadNet Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
++#include "abuse_limits.h"
+ #include "game_custom_data_db.h"
+ 
+ #include <QDebug>
+@@ -94,6 +95,20 @@ std::optional<int64_t> GameCustomDataDb::Create(GameCustomDataItem item, bool wi
+         return std::nullopt;
+     };
+ 
++    // eoh: a player's oldest items go; they are kept on disk.
++    for (const char* sql :
++         {"DELETE FROM game_custom_data_recipient WHERE item_id IN (SELECT item_id FROM game_custom_data "
++          "WHERE from_user_id=? ORDER BY item_id DESC LIMIT -1 OFFSET ?)",
++          "DELETE FROM game_custom_data WHERE item_id IN (SELECT item_id FROM game_custom_data "
++          "WHERE from_user_id=? ORDER BY item_id DESC LIMIT -1 OFFSET ?)"}) {
++        QSqlQuery old(m_db);
++        old.prepare(QLatin1String(sql));
++        old.addBindValue(QVariant::fromValue<qlonglong>(item.fromUserId));
++        old.addBindValue(AbuseLimits::MaxSharedItems - 1);
++        if (!old.exec())
++            return fail(old);
++    }
++
+     QSqlQuery ins(m_db);
+     ins.prepare("INSERT INTO game_custom_data(from_user_id,communication_id,title_id,message,"
+                 "data_name,data_description,localized_names,localized_descriptions,"
+diff --git a/src/matching_types.h b/src/matching_types.h
+index b1487c0..5157646 100644
+--- a/src/matching_types.h
++++ b/src/matching_types.h
+@@ -57,6 +57,10 @@ struct RoomMember {
+     QString avatarUrl;
+     QString addr;
+     uint16_t port = 0;
++    // eoh: the member's home-network address from its STUN ping, so players behind the same
++    // router can reach each other (most home routers do not loop back to their own public IP).
++    QString localAddr;
++    uint16_t localPort = 0;
+     uint32_t platform = 3;
+     QVector<QString> blockedUsers;
+     QVector<uint64_t> blockedAccountIds;
+@@ -218,4 +222,16 @@ struct MatchingSharedState {
+ 
+     mutable QReadWriteLock udpLock;
+     QHash<QString, QPair<QString, uint16_t>> udpExt;
++    QHash<QString, QPair<QString, uint16_t>> udpLocal; // eoh: home-network address per npid
++    // eoh: who may set a player's addresses above: the signed-in session of that name. Its UDP ping proves it with
++    // the token from the LoginReply; an older game that sends none must ping from the address it signed in from.
++    struct UdpOwner {
++        const void* session = nullptr;
++        QString ip;
++        QByteArray token;
++        bool tokenSeen = false; // from then on only pings with the token count
++        bool refusalLogged = false;
++    };
++    static constexpr int UdpTokenSize = 16;
++    QHash<QString, UdpOwner> udpOwners; // by npid, protected by udpLock
+ };
+diff --git a/src/score_cache.cpp b/src/score_cache.cpp
+index 5926681..529ea41 100644
+--- a/src/score_cache.cpp
++++ b/src/score_cache.cpp
+@@ -151,11 +151,12 @@ shadnet::GetScoreResponse ScoreCache::GetScoreRange(const QString& comId, uint32
+ 
+     if (startRank == 0)
+         startRank = 1;
+-    int start = static_cast<int>(startRank) - 1;
+-    int end = std::min(start + static_cast<int>(numRanks), static_cast<int>(t.sorted.size()));
++    // eoh: 64-bit, a rank above 2^31 became a place before the list's start.
++    const int64_t start = static_cast<int64_t>(startRank) - 1;
++    const int64_t end = std::min<int64_t>(start + numRanks, t.sorted.size());
+ 
+-    for (int i = start; i < end; ++i)
+-        AppendEntry(resp, t.sorted, i, withComment, withGameInfo);
++    for (int64_t i = start; i < end; ++i)
++        AppendEntry(resp, t.sorted, static_cast<int>(i), withComment, withGameInfo);
+ 
+     return resp;
+ }
+@@ -214,11 +215,11 @@ shadnet::GetScoreResponse ScoreCache::GetScoreRanked(const QString& comId, uint3
+     std::sort(found.begin(), found.end());
+     resp.set_hits(static_cast<uint32_t>(found.size()));
+ 
+-    const int start = static_cast<int>(startRank == 0 ? 0 : startRank - 1);
+-    int end = static_cast<int>(found.size());
++    const int64_t start = startRank == 0 ? 0 : static_cast<int64_t>(startRank) - 1; // eoh: 64-bit, as above
++    int64_t end = found.size();
+     if (maxResults > 0)
+-        end = std::min(end, start + static_cast<int>(maxResults));
+-    for (int i = start; i < end; ++i)
++        end = std::min<int64_t>(end, start + maxResults);
++    for (int64_t i = start; i < end; ++i)
+         AppendEntry(resp, t.sorted, found[i], withComment, withGameInfo);
+ 
+     return resp;
+diff --git a/src/server.cpp b/src/server.cpp
+index 7cb0c1d..ab5d27a 100644
+--- a/src/server.cpp
++++ b/src/server.cpp
+@@ -302,6 +302,13 @@ void ShadNetServer::OnNewUnsecuredConnection() {
+         QTcpSocket* sock = m_unsecuredServer->nextPendingConnection();
+         // Disconnect from the server's parent so spawnSession can reparent it
+         sock->setParent(nullptr);
++        const QString ip = AbuseLimits::Ip(sock->peerAddress());
++        if (!m_shared.limits.Connected(ip)) { // eoh
++            qWarning() << "Too many connections, refused one from" << ip;
++            sock->abort();
++            sock->deleteLater();
++            continue;
++        }
+         SpawnSession(sock, /*isSsl=*/false);
+     }
+ }
+diff --git a/src/shadnet.proto b/src/shadnet.proto
+index 5db29f6..4ae6e84 100644
+--- a/src/shadnet.proto
++++ b/src/shadnet.proto
+@@ -47,6 +47,7 @@ message LoginReply {
+     repeated string      friend_requests_sent     = 4;
+     repeated string      friend_requests_received = 5;
+     repeated string      blocked                  = 6;
++    bytes                udp_token                = 1000; // eoh: goes into this session's UDP pings
+ }
+ 
+ message RegistrationRequest {
+@@ -282,6 +283,9 @@ message MatchingRoomMemberData {
+     uint32                   group_id           = 12;
+     uint64                   account_id         = 13;
+     uint32                   platform           = 14;
++    // eoh: home-network address, for players behind the same router (empty when unknown).
++    string                   local_addr         = 15;
++    uint32                   local_port         = 16;
+ }
+ 
+ message MatchingRoomMemberDataExternal {
+@@ -541,6 +545,8 @@ message RequestSignalingInfosReply {
+     string target_ip        = 2;
+     uint32 target_port      = 3;
+     uint32 target_member_id = 4;
++    string target_local_ip   = 5; // eoh: home-network address (empty when unknown)
++    uint32 target_local_port = 6;
+ }
+ 
+ message LeaveRoomReply            { uint64 room_id = 1; }
+diff --git a/src/stream_extractor.h b/src/stream_extractor.h
+index 6cc0059..4f303d7 100644
+--- a/src/stream_extractor.h
++++ b/src/stream_extractor.h
+@@ -54,7 +54,7 @@ public:
+ 
+     // Read exactly n raw bytes,needed for fixed-size fields like ComId (12 bytes).
+     QByteArray getBytes(int n) {
+-        if (m_pos + n > m_data.size()) {
++        if (n < 0 || n > m_data.size() - m_pos) { // eoh: also a negative n
+             m_error = true;
+             return {};
+         }
+@@ -75,7 +75,8 @@ public:
+         uint32_t size = get<uint32_t>();
+         if (m_error)
+             return {};
+-        if (m_pos + (int)size > m_data.size()) {
++        // eoh: compared without a sign: a size above 2 GB used to pass and read far past the packet.
++        if (size > static_cast<uint32_t>(m_data.size() - m_pos)) {
+             m_error = true;
+             return {};
+         }
+diff --git a/src/stun_server.cpp b/src/stun_server.cpp
+index 93d9bf6..c74f1c5 100644
+--- a/src/stun_server.cpp
++++ b/src/stun_server.cpp
+@@ -79,12 +79,58 @@ void StunServer::HandleStunPing(const QByteArray& data, const QHostAddress& send
+     if (extIpStr.startsWith("::ffff:"))
+         extIpStr = extIpStr.mid(7);
+ 
+-    qInfo() << "STUN ping: npid=" << npid << "ext=" << extIpStr << ":" << senderPort;
++    // eoh: bytes 17-20 are the client's home-network IPv4 (network order); newer clients add
++    // their bound UDP port (bytes 21-22, network order). Kept only when it is a private address.
++    QString localIpStr;
++    uint16_t localPort = senderPort;
++    {
++        const auto* b = reinterpret_cast<const uint8_t*>(data.constData()) + 17;
++        const bool priv = b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) ||
++                          (b[0] == 192 && b[1] == 168);
++        if (priv) {
++            localIpStr = QStringLiteral("%1.%2.%3.%4").arg(b[0]).arg(b[1]).arg(b[2]).arg(b[3]);
++            if (data.size() >= 23) {
++                const auto* p = reinterpret_cast<const uint8_t*>(data.constData()) + 21;
++                const uint16_t port = static_cast<uint16_t>((p[0] << 8) | p[1]);
++                if (port != 0)
++                    localPort = port;
++            }
++        }
++    }
+ 
+     // Record external endpoint
+     {
+-        QWriteLocker lk(&m_shared->matching.udpLock);
+-        m_shared->matching.udpExt[npid] = {extIpStr, senderPort};
++        MatchingSharedState& m = m_shared->matching;
++        QWriteLocker lk(&m.udpLock);
++        // eoh: only for the player who is signed in under that name (UdpOwner). Bytes 23-38 are the token.
++        const auto owner = m.udpOwners.find(npid);
++        bool ok = false;
++        if (owner != m.udpOwners.end()) {
++            if (data.size() >= 23 + MatchingSharedState::UdpTokenSize) {
++                uint8_t different = 0;
++                for (int i = 0; i < MatchingSharedState::UdpTokenSize; ++i)
++                    different |= static_cast<uint8_t>(data[23 + i] ^ owner->token[i]);
++                ok = different == 0;
++                owner->tokenSeen = owner->tokenSeen || ok;
++            } else {
++                ok = !owner->tokenSeen && owner->ip == extIpStr;
++            }
++            if (!ok && !owner->refusalLogged) {
++                owner->refusalLogged = true;
++                qWarning() << "STUN ping for" << npid << "from" << extIpStr << ":" << senderPort
++                           << "refused: signed in from" << owner->ip;
++            }
++        }
++        if (ok) {
++            const QPair<QString, uint16_t> ext{extIpStr, senderPort};
++            if (m.udpExt.value(npid) != ext)
++                qInfo() << "STUN ping: npid=" << npid << "ext=" << extIpStr << ":" << senderPort;
++            m.udpExt[npid] = ext;
++            if (!localIpStr.isEmpty())
++                m.udpLocal[npid] = {localIpStr, localPort};
++            else
++                m.udpLocal.remove(npid);
++        }
+     }
+ 
+     // Reply: ext_ip(4 bytes network order) + ext_port(2 bytes network order)
+diff --git a/src/webapi/webapi_routes_game_custom_data.cpp b/src/webapi/webapi_routes_game_custom_data.cpp
+index d6f9e47..94094e1 100644
+--- a/src/webapi/webapi_routes_game_custom_data.cpp
++++ b/src/webapi/webapi_routes_game_custom_data.cpp
+@@ -75,7 +75,7 @@ constexpr int kMaxMessageChars = 512;
+ constexpr int kMaxNameChars = 128;
+ constexpr int kMaxDescriptionChars = 512;
+ constexpr int kMaxUrlChars = 1024;
+-constexpr int kMaxGameData = 1024 * 1024;
++constexpr int kMaxGameData = 256 * 1024; // eoh: was 1 MiB
+ constexpr int kMaxThumbnail = 160 * 1024;
+ constexpr qint64 kMaxExpireMinutes = 2147483647;
+ constexpr int kMaxListLimit = 100;
+diff --git a/src/webapi/webapi_routes_session.cpp b/src/webapi/webapi_routes_session.cpp
+index fd3b8f2..8abb711 100644
+--- a/src/webapi/webapi_routes_session.cpp
++++ b/src/webapi/webapi_routes_session.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ #include "webapi_routes_session.h"
+ 
++#include <algorithm>
+ #include <QDateTime>
+ #include <QFile>
+ #include <QHttpServer>
+@@ -44,7 +45,7 @@ constexpr quint32 WEBAPI_BODY_PARAM_REQUIRED = 2113926;  // required body member
+ 
+ // Invitation-specific error
+ constexpr quint32 INVITATION_EXPIRED = 2115584; // invitation expired or data already used
+-constexpr qint64 INVITATION_TTL_MS = 0;         // invitation lifetime in ms, 0 = never expires
++constexpr qint64 INVITATION_TTL_MS = AbuseLimits::InvitationSeconds * 1000; // eoh: was never
+ 
+ // 0 == permitted. owner-bind: only the creator may mutate/delete; owner-migration: any member.
+ quint32 SessionPermissionError(const SharedState::Session& s, int64_t userId) {
+@@ -71,9 +72,9 @@ QHttpServerResponse SessionPermissionResponse(quint32 err) {
+ }
+ 
+ constexpr int kImageMax = 160 * 1024;
+-constexpr int kDataMax = 1024 * 1024;
++constexpr int kDataMax = AbuseLimits::MaxInvitationData; // eoh: was 1 MiB, kept in memory
+ constexpr int kChangeableMax = 1024;
+-constexpr int kInvitationDataMax = 1024 * 1024;
++constexpr int kInvitationDataMax = AbuseLimits::MaxInvitationData; // eoh
+ 
+ // Remove (userId, index) from any session it currently occupies, applying the deletion rules:
+ //   owner-bind      -> session is deleted when its creator (owner) leaves;
+@@ -1393,6 +1394,10 @@ QHttpServerResponse HandleSessionInvite(Database& db, SharedState& shared, const
+     const QJsonObject obj = doc.object();
+     const QString message = obj.value(QStringLiteral("message")).toString();
+ 
++    if (obj.value(QStringLiteral("to")).toArray().size() > AbuseLimits::MaxInvitees || message.size() > 1024)
++        return JsonError(QHttpServerResponse::StatusCode::BadRequest, WEBAPI_INVALID_NUM_ELEMS,
++                         QStringLiteral("Too many recipients or too long a message")); // eoh
++
+     // 'to' lists target recipients: each entry is either a numeric account ID (== userId in
+     // shadNet), sent as a JSON number or a numeric string, or an online ID (npid). Resolve each
+     // to a (userId, npid) pair before taking the lock,entries that resolve to no known user are
+@@ -1434,7 +1439,20 @@ QHttpServerResponse HandleSessionInvite(Database& db, SharedState& shared, const
+                              QStringLiteral("The session does not exist"));
+         }
+         const QStringList sessionPlatforms = sit->availablePlatforms;
++        // eoh: they stayed in memory for ever. Old ones go, and each sender and receiver has a few at most.
++        shared.invitations.removeIf([now](const auto& it) { return it->validUntil != 0 && it->validUntil < now; });
++        const auto dropOldest = [&shared](auto mine) {
++            QList<QPair<qint64, QString>> found;
++            for (const auto& i : std::as_const(shared.invitations))
++                if (mine(i))
++                    found.append({i.createdAt, i.invitationId});
++            std::sort(found.begin(), found.end());
++            for (int n = 0; n + AbuseLimits::MaxInvitations <= found.size(); ++n)
++                shared.invitations.remove(found[n].second);
++        };
+         for (const auto& r : recipients) {
++            dropOldest([&](const auto& i) { return i.fromUserId == *auth.userId; });
++            dropOldest([&](const auto& i) { return i.toUserId == r.first; });
+             SharedState::Invitation inv;
+             inv.invitationId =
+                 QStringLiteral("002-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+diff --git a/src/webapi/webapi_server.cpp b/src/webapi/webapi_server.cpp
+index cb5832e..7d2eb5a 100644
+--- a/src/webapi/webapi_server.cpp
++++ b/src/webapi/webapi_server.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include <QDebug>
+ #include <QHostAddress>
++#include <chrono>
++#include <QHttpServerConfiguration>
+ #include <QHttpServerRequest>
+ #include <QHttpServerResponder>
+ #include <QHttpServerResponse>
+@@ -34,6 +36,14 @@ bool WebApiServer::Start(ConfigManager* config, const QString& dbPath, SharedSta
+     }
+ 
+     m_http = std::make_unique<QHttpServer>(this);
++    QHttpServerConfiguration limits; // eoh: per IP address
++    limits.setRateLimitPerSecond(60);
++#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
++    limits.setMaximumBodySize(512 * 1024); // the largest real one: a shared item with its picture
++    limits.setMaximumTotalHeaderSize(16 * 1024);
++#endif
++    limits.setKeepAliveTimeout(std::chrono::seconds(30));
++    m_http->setConfiguration(limits);
+     RegisterRoutes();
+ 
+     m_tcp = std::make_unique<QTcpServer>(this);

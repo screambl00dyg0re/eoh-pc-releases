@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// spartanport: smoothing for what Eyes of Heaven draws after DLSS (vk_dlss.h, late layer). The
+// HUD, the intro name cards, the portrait cards and lettering of abilities and speed lines are
+// drawn into the scene image after DLSS ran, with no anti-aliasing of their own: the slanted dark
+// band of an intro name card and the white frame of a tilted portrait card showed stair steps
+// (screenshots of 2026-11-15). Keeping them out of DLSS is right (in DLSS's input they smeared:
+// the R1 text and the combo-breaker flash, 2026-11-15), so their outlines are smoothed here, the
+// way MLAA does it, but only on the outline of the late layer:
+//  - mode 0: a pixel belongs to the late layer when it differs from DLSS's result (`background`).
+//    An outline edge lies between a late pixel and an untouched one, where the two differ visibly
+//    in brightness and the late pixel is as strong as its neighbour further in (a hard polygon
+//    edge; the soft edges of filtered text and sprites fade out and are left alone). Inside the
+//    late layer (lettering and ink drawn over a cut-in's own art, 2026-11-16) an edge is a strong
+//    brightness step with no fade beside it. Bits per pixel: 1 late, 2 an edge to the pixel below,
+//    4 an edge to the pixel to the right.
+//  - mode 1: along each edge the run up to its ends is found; where the outline steps to the next
+//    row (or column) at an end, the true line is taken through the middle of that step, and each
+//    pixel along the run takes the part of its neighbour's colour that the line covers (MLAA's
+//    L, Z and U shapes). Edges that end in a corner rather than a step stay as they are, so
+//    straight HUD boxes keep their square corners.
+// Checked offline (scratchpad model, 2026-11-16): against an 8x supersampled reference, a
+// slanted band's edge error fell from 0.051 to 0.006, a card tilted 10 degrees from 0.14 to 0.027,
+// a thin line from 0.13 to 0.039, a hard stroke drawn over other late art from 0.18 to 0.069; a
+// pixel-aligned box and a soft-edged glyph were not touched. On the game's own frames (dumps of
+// 2026-11-16) the outline-only version matched the model to 0.6/255; HUD text stayed as it was.
+// Everything is in the game's own (gamma) values, as the image stores them.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D scene;      // render size: with everything drawn after DLSS
+layout(binding = 1) uniform texture2D background; // render size: the same image as DLSS left it
+layout(binding = 2, r32ui) uniform uimage2D edges;
+layout(binding = 3, rgba8) uniform writeonly image2D result;
+
+layout(push_constant) uniform Params {
+    uint mode;
+};
+
+const float kMask = 3.0 / 255.0;   // a pixel the late layer changed
+const float kContrast = 0.07;      // an edge worth smoothing (brightness, 0..1)
+const float kHard = 0.6;           // a hard edge: the edge pixel holds 60% of the change further in
+const int kSearch = 48;            // pixels searched along an edge each way
+const float kInner = 0.15;         // an edge inside the late layer: a strong brightness step...
+const float kRamp = 0.5;           // ...with the steps beside it at most half as large (not a fade)
+
+ivec2 size;
+
+bool Inside(ivec2 p) {
+    return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, size));
+}
+
+vec3 Scene(ivec2 p) {
+    return texelFetch(scene, p, 0).rgb;
+}
+
+float Change(ivec2 p) {
+    const vec3 d = abs(Scene(p) - texelFetch(background, p, 0).rgb);
+    return max(d.r, max(d.g, d.b));
+}
+
+float Luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// An outline edge between the late pixel i (change di) and the untouched pixel o.
+bool Hard(ivec2 i, ivec2 o, float di) {
+    if (abs(Luma(Scene(i)) - Luma(Scene(o))) < kContrast) {
+        return false;
+    }
+    const ivec2 i2 = i + (i - o);
+    if (!Inside(i2)) {
+        return true;
+    }
+    const float d2 = Change(i2);
+    // A line one pixel thin, or as strong at its edge as further in.
+    return d2 <= kMask || di >= kHard * d2;
+}
+
+float LumaAt(ivec2 p) {
+    return Luma(Scene(clamp(p, ivec2(0), size - 1)));
+}
+
+// An edge between p and q = p + dir, both in the late layer (lettering drawn over a cut-in's art,
+// 2026-11-16): a strong step that is not part of a fade over several pixels.
+bool InnerHard(ivec2 p, ivec2 dir) {
+    const float lp = LumaAt(p), lq = LumaAt(p + dir);
+    const float step = abs(lp - lq);
+    if (step < kInner) {
+        return false;
+    }
+    const float ramp = max(abs(LumaAt(p - dir) - lp), abs(LumaAt(p + 2 * dir) - lq));
+    return ramp <= kRamp * step;
+}
+
+bool EdgeTo(ivec2 p, float dp, bool mp, ivec2 dir) {
+    const ivec2 q = p + dir;
+    const float dq = Change(q);
+    const bool mq = dq > kMask;
+    if (mp != mq) {
+        return mp ? Hard(p, q, dp) : Hard(q, p, dq);
+    }
+    return mp && InnerHard(p, dir);
+}
+
+void FindEdges(ivec2 p) {
+    const float dp = Change(p);
+    const bool mp = dp > kMask;
+    uint bits = mp ? 1u : 0u;
+    if (p.y + 1 < size.y && EdgeTo(p, dp, mp, ivec2(0, 1))) {
+        bits |= 2u;
+    }
+    if (p.x + 1 < size.x && EdgeTo(p, dp, mp, ivec2(1, 0))) {
+        bits |= 4u;
+    }
+    imageStore(edges, p, uvec4(bits));
+}
+
+uint Bits(ivec2 p) {
+    return imageLoad(edges, p).r;
+}
+
+bool Late(ivec2 p) {
+    return (Bits(p) & 1u) != 0u;
+}
+
+bool Has(ivec2 p, uint bit) {
+    return Inside(p) && (Bits(p) & bit) != 0u;
+}
+
+// The edge continues at c: the same kind (bit); on the layer's outline, still the outline with the
+// same side late (a); inside the layer, any edge of that kind.
+bool Continues(ivec2 c, ivec2 across, uint bit, bool outline, bool a) {
+    if (!Has(c, bit)) {
+        return false;
+    }
+    return !outline || (Late(c) == a && Late(c + across) != a);
+}
+
+// Next to a run's end at c: +0.5 where the edge steps one row (column) towards the first side
+// and carries on there, -0.5 towards the second side, 0 for a corner or anything else. The
+// outline is followed by the late layer itself; edges inside it by the crossing edge at the run's
+// end (on `lo`, the end pixel's side of the crossing: c at the start, c - along at the far end)
+// and the edge carrying on next to it, as SMAA does.
+float EndLevel(ivec2 c, ivec2 lo, ivec2 across, uint bit, uint perp, bool outline, bool a) {
+    if (!Inside(c)) {
+        return 0.0;
+    }
+    bool first, second;
+    if (outline) {
+        const ivec2 p1 = c - across, q1 = c + across, q2 = c + 2 * across;
+        first = Inside(p1) && Late(c) != a && Late(p1) == a;
+        second = Inside(q2) && Late(q1) == a && Late(q2) != a;
+    } else {
+        first = Has(lo, perp) && Has(c - across, bit);
+        second = Has(lo + across, perp) && Has(c + across, bit);
+    }
+    if (first == second) {
+        return 0.0;
+    }
+    return first ? 0.5 : -0.5;
+}
+
+// The integrals of a linear piece's positive and negative parts (ends fa, fb, length l).
+vec2 Parts(float fa, float fb, float l) {
+    if (fa >= 0.0 && fb >= 0.0) {
+        return vec2((fa + fb) * 0.5 * l, 0.0);
+    }
+    if (fa <= 0.0 && fb <= 0.0) {
+        return vec2(0.0, -(fa + fb) * 0.5 * l);
+    }
+    const float s = fa / (fa - fb);
+    if (fa > 0.0) {
+        return vec2(fa * s * l * 0.5, -fb * (1.0 - s) * l * 0.5);
+    }
+    return vec2(fb * (1.0 - s) * l * 0.5, -fa * s * l * 0.5);
+}
+
+float Line(float t, float h0, float h1, float n, bool u) {
+    if (u) {
+        const float mid = 0.5 * n;
+        return t <= mid ? h0 * (1.0 - t / mid) : h1 * (t - mid) / mid;
+    }
+    return h0 + (h1 - h0) * t / n;
+}
+
+// For the edge between p (first side) and p + across, at p's place along the run: x, the part of
+// p that belongs to the second side; y, the part of the second-side pixel that belongs to p's.
+vec2 Coverage(ivec2 p, ivec2 along, ivec2 across, uint bit, uint perp) {
+    const bool a = Late(p);
+    const bool outline = a != Late(p + across);
+    int back = 0;
+    while (back < kSearch && Continues(p - (back + 1) * along, across, bit, outline, a)) {
+        ++back;
+    }
+    int ahead = 0;
+    while (ahead < kSearch && Continues(p + (ahead + 1) * along, across, bit, outline, a)) {
+        ++ahead;
+    }
+    const ivec2 start = p - (back + 1) * along, end = p + (ahead + 1) * along;
+    const float h0 = back < kSearch ? EndLevel(start, start, across, bit, perp, outline, a) : 0.0;
+    const float h1 = ahead < kSearch ? EndLevel(end, end - along, across, bit, perp, outline, a) : 0.0;
+    if (h0 == 0.0 && h1 == 0.0) {
+        return vec2(0.0);
+    }
+    const float n = float(back + ahead + 1);
+    const float x0 = float(back);
+    const bool u = h0 * h1 > 0.0;
+    const float mid = 0.5 * n;
+    if (u && x0 < mid && mid < x0 + 1.0) {
+        return Parts(Line(x0, h0, h1, n, u), 0.0, mid - x0) +
+               Parts(0.0, Line(x0 + 1.0, h0, h1, n, u), x0 + 1.0 - mid);
+    }
+    return Parts(Line(x0, h0, h1, n, u), Line(x0 + 1.0, h0, h1, n, u), 1.0);
+}
+
+void Blend(ivec2 p) {
+    const vec4 own = texelFetch(scene, p, 0);
+    const ivec2 up = p - ivec2(0, 1), down = p + ivec2(0, 1);
+    const ivec2 left = p - ivec2(1, 0), right = p + ivec2(1, 0);
+    const uint b = Bits(p);
+    const bool edge_up = p.y > 0 && (Bits(up) & 2u) != 0u;
+    const bool edge_left = p.x > 0 && (Bits(left) & 4u) != 0u;
+    if ((b & 6u) == 0u && !edge_up && !edge_left) {
+        imageStore(result, p, own);
+        return;
+    }
+    float wt = 0.0, wb = 0.0, wl = 0.0, wr = 0.0;
+    if ((b & 2u) != 0u) {
+        wb = Coverage(p, ivec2(1, 0), ivec2(0, 1), 2u, 4u).x;
+    }
+    if (edge_up) {
+        wt = Coverage(up, ivec2(1, 0), ivec2(0, 1), 2u, 4u).y;
+    }
+    if ((b & 4u) != 0u) {
+        wr = Coverage(p, ivec2(0, 1), ivec2(1, 0), 4u, 2u).x;
+    }
+    if (edge_left) {
+        wl = Coverage(left, ivec2(0, 1), ivec2(1, 0), 4u, 2u).y;
+    }
+    vec3 color = own.rgb;
+    // One direction per pixel, the stronger one (as SMAA does).
+    if (max(wt, wb) >= max(wl, wr)) {
+        if (wt + wb > 0.0) {
+            color = own.rgb * (1.0 - wt - wb);
+            if (wt > 0.0) color += Scene(up) * wt;
+            if (wb > 0.0) color += Scene(down) * wb;
+        }
+    } else {
+        color = own.rgb * (1.0 - wl - wr);
+        if (wl > 0.0) color += Scene(left) * wl;
+        if (wr > 0.0) color += Scene(right) * wr;
+    }
+    imageStore(result, p, vec4(clamp(color, 0.0, 1.0), own.a));
+}
+
+void main() {
+    size = textureSize(scene, 0);
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!Inside(p)) {
+        return;
+    }
+    if (mode == 0u) {
+        FindEdges(p);
+    } else {
+        Blend(p);
+    }
+}

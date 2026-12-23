@@ -1,0 +1,83 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "JoJo's Bizarre Adventure: Eyes of Heaven",
+  "repo": "screambl00dyg0re/eoh-pc-releases",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your game folder (CUSA04909, the European PS4 release)",
+      "help": "Version 1.00, as an extracted folder with eboot.bin in it. A .pkg file doesn't work.",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "eboot.bin", "ids": ["CUSA04909"] }
+    }
+  ],
+  "start": {
+    "program": ["Eyes of Heaven.exe"],
+    "args": ["--play", "--game", "{input:game}"]
+  },
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/spartanport.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "start",
+      "label": "Play Starts",
+      "help": "Online asks for your online name the first time. The port's launcher has your save backups and bug reports.",
+      "in": "args",
+      "choices": [
+        { "label": "The game", "args": [] },
+        { "label": "Online", "args": ["--play-online"] },
+        { "label": "The port's launcher", "args": ["--window"] }
+      ]
+    },
+    {
+      "id": "fps",
+      "label": "60 FPS",
+      "help": "The original runs at 30. The first start picks what suits your graphics card.",
+      "choices": [
+        { "label": "Off", "set": { "eoh_60fps": "0" } },
+        { "label": "On", "set": { "eoh_60fps": "1" } }
+      ],
+      "defaults": { "eoh_60fps": "0" }
+    },
+    {
+      "id": "size",
+      "label": "Resolution",
+      "help": "What the game draws at. 1080p is the original. 720p is for slow PCs.",
+      "choices": [
+        { "label": "720p", "set": { "eoh_render_size": "1280x720" } },
+        { "label": "900p", "set": { "eoh_render_size": "1600x900" } },
+        { "label": "1080p", "set": { "eoh_render_size": "native" } },
+        { "label": "1440p", "set": { "eoh_render_size": "2560x1440" } },
+        { "label": "4K", "set": { "eoh_render_size": "3840x2160" } },
+        { "label": "5K", "set": { "eoh_render_size": "5120x2880" } }
+      ],
+      "defaults": { "eoh_render_size": "native" }
+    },
+    {
+      "id": "screen",
+      "label": "Screen",
+      "help": "Everything else is in the game: press F1, or R3 + L2 on a controller.",
+      "choices": [
+        { "label": "Window", "set": { "display_mode": "windowed" } },
+        { "label": "Borderless", "set": { "display_mode": "borderless" } },
+        { "label": "Full screen", "set": { "display_mode": "fullscreen" } }
+      ],
+      "defaults": { "display_mode": "borderless" }
+    }
+  ],
+  "saves": ["{data}/savedata"],
+  "folders": {
+    "mods": [{ "path": "{install}/mods" }],
+    "screenshots": [{ "path": "{data}/screenshots" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "open": "mods" },
+    { "id": "screenshots", "label": "Open Screenshots Folder", "open": "screenshots" }
+  ],
+  "handles_discord_presence": true,
+  "system": {
+    "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.3" } }
+  }
+}

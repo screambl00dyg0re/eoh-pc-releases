@@ -1,0 +1,18 @@
+# Build output and local data of the port (rules taken from SpartanPort's .gitignore).
+out/
+pgo/
+user/
+dist/
+fsr4_shaders/
+fsr4_411/
+*.orig
+/*.spv
+/*.ini
+last_run.log
+/settings.json
+/mods.json
+/mods_presets.json
+/patches.json
+/release.json
+vkd3d-proton.cache
+gamecontrollerdb.txt

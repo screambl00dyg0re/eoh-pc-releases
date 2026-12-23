@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// spartanport: FXAA on Eyes of Heaven's finished 3D frame, before its HUD (vk_dlss.h, menu
+// Anti-aliasing: FXAA). Written for this port after the published FXAA 3.11 "quality" approach
+// (Lottes, NVIDIA 2011): where the local brightness contrast is high, find whether the edge runs
+// across or along, walk along it both ways to its ends, and sample the frame shifted towards the
+// edge by how far this pixel is from the nearer end; plus a sub-pixel blend for lone bright or
+// dark pixels. One pass, the cheapest of the menu's methods. The frame is read as stored (gamma).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D color_tex; // linear, clamp
+layout(binding = 5, rgba8) uniform writeonly image2D result;
+
+layout(push_constant) uniform Params {
+    vec4 rt_metrics; // 1 / width, 1 / height, width, height
+};
+
+const float kEdgeThreshold = 0.125;     // contrast needed, relative to the brightest neighbour
+const float kEdgeThresholdMin = 0.0625; // and at least this much (dark areas)
+const float kSubpixel = 0.75;           // how much lone pixels are blended
+const int kSteps = 12;
+const float kStepSize[kSteps] = float[](1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0);
+
+float Luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+float LumaAt(vec2 uv) {
+    return Luma(textureLod(color_tex, uv, 0.0).rgb);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(rt_metrics.zw)))) {
+        return;
+    }
+    const vec2 texel = rt_metrics.xy;
+    const vec2 uv = (vec2(pixel) + 0.5) * texel;
+    const vec4 center = textureLod(color_tex, uv, 0.0);
+    const float lc = Luma(center.rgb);
+    const float ld = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(0, 1)).rgb);
+    const float lu = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(0, -1)).rgb);
+    const float ll = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(-1, 0)).rgb);
+    const float lr = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(1, 0)).rgb);
+    const float lmin = min(lc, min(min(ld, lu), min(ll, lr)));
+    const float lmax = max(lc, max(max(ld, lu), max(ll, lr)));
+    const float range = lmax - lmin;
+    if (range < max(kEdgeThresholdMin, lmax * kEdgeThreshold)) {
+        imageStore(result, pixel, center);
+        return;
+    }
+    const float ldl = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(-1, 1)).rgb);
+    const float lur = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(1, -1)).rgb);
+    const float lul = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(-1, -1)).rgb);
+    const float ldr = Luma(textureLodOffset(color_tex, uv, 0.0, ivec2(1, 1)).rgb);
+    const float down_up = ld + lu, left_right = ll + lr;
+    const float left_corners = ldl + lul, down_corners = ldl + ldr;
+    const float right_corners = ldr + lur, up_corners = lur + lul;
+    // Which way the edge runs: horizontal (between rows) or vertical.
+    const float edge_h = abs(-2.0 * ll + left_corners) + abs(-2.0 * lc + down_up) * 2.0 +
+                         abs(-2.0 * lr + right_corners);
+    const float edge_v = abs(-2.0 * lu + up_corners) + abs(-2.0 * lc + left_right) * 2.0 +
+                         abs(-2.0 * ld + down_corners);
+    const bool horizontal = edge_h >= edge_v;
+    // The side of the pixel the edge lies on: the neighbour with the larger step.
+    const float l1 = horizontal ? ld : ll, l2 = horizontal ? lu : lr;
+    const float g1 = l1 - lc, g2 = l2 - lc;
+    const bool first_steepest = abs(g1) >= abs(g2);
+    const float gradient = 0.25 * max(abs(g1), abs(g2));
+    const float local_average = 0.5 * ((first_steepest ? l1 : l2) + lc);
+    // Down (+y) is l1 for a horizontal edge, left (-x) for a vertical one: half a pixel towards it.
+    vec2 edge_uv = uv;
+    if (horizontal) {
+        edge_uv.y += (first_steepest ? 0.5 : -0.5) * texel.y;
+    } else {
+        edge_uv.x -= (first_steepest ? 0.5 : -0.5) * texel.x;
+    }
+    // Walk along the edge both ways until the brightness leaves the edge's average.
+    const vec2 along = horizontal ? vec2(texel.x, 0.0) : vec2(0.0, texel.y);
+    vec2 uv1 = edge_uv - along, uv2 = edge_uv + along;
+    float end1 = LumaAt(uv1) - local_average, end2 = LumaAt(uv2) - local_average;
+    bool reached1 = abs(end1) >= gradient, reached2 = abs(end2) >= gradient;
+    if (!reached1) uv1 -= along;
+    if (!reached2) uv2 += along;
+    for (int i = 2; i < kSteps && !(reached1 && reached2); ++i) {
+        if (!reached1) {
+            end1 = LumaAt(uv1) - local_average;
+            reached1 = abs(end1) >= gradient;
+            if (!reached1) uv1 -= along * kStepSize[i];
+        }
+        if (!reached2) {
+            end2 = LumaAt(uv2) - local_average;
+            reached2 = abs(end2) >= gradient;
+            if (!reached2) uv2 += along * kStepSize[i];
+        }
+    }
+    const float d1 = horizontal ? uv.x - uv1.x : uv.y - uv1.y;
+    const float d2 = horizontal ? uv2.x - uv.x : uv2.y - uv.y;
+    const bool toward1 = d1 < d2;
+    const float nearest = min(d1, d2), edge_length = d1 + d2;
+    const float pixel_offset = -nearest / edge_length + 0.5;
+    // Only when the end found is on the far side of the edge from this pixel.
+    const bool center_smaller = lc < local_average;
+    const bool correct = ((toward1 ? end1 : end2) < 0.0) != center_smaller;
+    float offset = correct ? pixel_offset : 0.0;
+    // Sub-pixel: a pixel unlike all its neighbours is blended a little.
+    const float average = (1.0 / 12.0) * (2.0 * (down_up + left_right) + left_corners + right_corners);
+    const float sub1 = clamp(abs(average - lc) / range, 0.0, 1.0);
+    const float sub2 = (-2.0 * sub1 + 3.0) * sub1 * sub1;
+    offset = max(offset, sub2 * sub2 * kSubpixel);
+    vec2 final_uv = uv;
+    if (horizontal) {
+        final_uv.y += (first_steepest ? 1.0 : -1.0) * offset * texel.y;
+    } else {
+        final_uv.x -= (first_steepest ? 1.0 : -1.0) * offset * texel.x;
+    }
+    imageStore(result, pixel, vec4(textureLod(color_tex, final_uv, 0.0).rgb, center.a));
+}

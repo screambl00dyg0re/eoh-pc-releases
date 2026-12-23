@@ -1,0 +1,37 @@
+# Never commit game files. Everything from the PS4 dump stays outside the repo.
+game/
+dump/
+*.pkg
+eboot.bin
+*.elf
+*.self
+*.sprx
+*.prx
+sce_module/
+sce_sys/
+*.psarc
+*.cpk
+
+# Ghidra projects and analysis output (contain game code)
+*.gpr
+*.rep/
+ghidra/
+
+# Logs can quote game data; keep them local
+logs/
+*.log
+
+# Build output
+build/
+out/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+
+# Python / editors
+__pycache__/
+.venv/
+.vscode/
+.idea/

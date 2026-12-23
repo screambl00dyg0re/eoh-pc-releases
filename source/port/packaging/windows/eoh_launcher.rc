@@ -1,0 +1,6 @@
+#include <winuser.h>
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "eoh_launcher.manifest"
+1 ICON "../../launcher/eoh.ico"
+#define EOH_DESCRIPTION "Eyes of Heaven Launcher"
+#define EOH_FILE "Eyes of Heaven.exe"
+#include "eoh_version.rc2"

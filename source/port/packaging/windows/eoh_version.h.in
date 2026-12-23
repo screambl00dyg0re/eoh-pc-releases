@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Filled in by gpu/CMakeLists.txt from EOH_VERSION, for the .rc files: the version as four numbers (the last one
+ * is the beta's) and as text. */
+#define EOH_VERSION_NUMBERS @EOH_VERSION_NUMBERS@
+#define EOH_VERSION_TEXT "@EOH_VERSION@"

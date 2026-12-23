@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<!-- The Eyes of Heaven menu's own artwork (make_menu_art.py renders it into menu_art.pack). Everything here is drawn
+     from code for this port; only the eyes (?eyes) are cut from the game's promotional picture, sce_sys/pic0.png.
+     ?ribbon=top|low  ?heading=Word  ?example=size|edge|blur|dof&v=N -->
+<html><head><meta charset="utf-8"><style>*{margin:0;padding:0}body{overflow:hidden;background:transparent}svg,canvas{position:absolute;left:0;top:0;display:block}</style></head><body>
+<svg id="art" width="3840" height="2160" viewBox="0 0 1920 1080">
+    <defs>
+      <pattern id="blue" width="52" height="69" patternUnits="userSpaceOnUse" patternTransform="rotate(-5)"><rect width="52" height="69" fill="#201c8b"/><path d="M26 0 52 34.5 26 69 0 34.5Z" fill="#1a1a74"/></pattern>
+      <pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><circle cx="3.5" cy="3.5" r="1.5" fill="#8d8a94"/></pattern>
+      <filter id="soft" x="-5%" y="-20%" width="110%" height="150%"><feDropShadow dx="0" dy="7" stdDeviation="5" flood-color="#12021c" flood-opacity=".6"/></filter>
+    </defs>
+  <g id="top"></g><g id="low" transform="rotate(180 960 540)"></g>
+</svg>
+<svg id="heading" width="3840" height="2160" viewBox="0 0 1920 1080"></svg>
+<canvas id="shot" width="920" height="436"></canvas>
+<script>
+const $ = s => document.querySelector(s), ask = new URLSearchParams(location.search);
+// The ribbon across a corner: blue diamonds, a stitched gold line near its edge and, on the top one, a cloud frill.
+function band(id, lace) {
+  const edge = x => 214 - x * .19 + 46 * Math.sin((x - 120) / 330);
+  const at = (x, off) => { const s = (edge(x + 1) - edge(x - 1)) / 2, k = Math.hypot(1, s); return [x - s / k * off, edge(x) + off / k]; }; // off: away from the ribbon
+  const line = off => { let d = ''; for (let x = -60; x <= 1960; x += 10) d += (d ? 'L' : 'M') + at(x, off).map(v => v.toFixed(1)).join(' '); return d; };
+  const fill = (off, paint) => `<path d="${line(off)}L1960 -400L-60 -400Z" fill="${paint}"/>`;
+  let g = '';
+  if (lace) { // puffs of uneven size in one shared outline; the big ones have an ink spiral and printed-dot shading
+    let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const puffs = [], put = (x, off, r, dir = 0) => puffs.push([...at(x, off), r, dir]);
+    for (let x = -14; x < 1500;) {
+      const r = 26 + rnd() * 7, dir = rnd() < .5 ? -1 : 1, end = x + 158 + rnd() * 58;
+      put(x, 20, r, dir); put(x + dir * r * 1.05, 10, r * .7); put(x - dir * r * 1.02, 6, r * .5);
+      for (let c = x + r + 12; c < end - 24;) { const q = 11 + rnd() * 6; put(c, 2.5 + rnd() * 3.5, q); c += q * 1.45; }
+      x = end;
+    }
+    const dot = ([x, y, r], more, paint) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r + more).toFixed(1)}" fill="${paint}"/>`;
+    const spiral = ([x, y, r, dir]) => { let d = ''; for (let a = 0; a <= 9.6; a += .2) { const q = r * (.09 + .6 * a / 9.6), t = dir * a + (dir > 0 ? 2.6 : .5);
+      d += `${d ? 'L' : 'M'}${(x + q * Math.cos(t)).toFixed(1)} ${(y + 2 + q * Math.sin(t)).toFixed(1)}`; } return `<path d="${d}" fill="none" stroke="#0b0716" stroke-width="3.9" stroke-linecap="round" stroke-linejoin="round"/>`; };
+    g += `<g filter="url(#soft)">${puffs.map(q => dot(q, 4, '#0b0716')).join('')}</g>${puffs.map(q => dot(q, 0, '#f1f0ec')).join('')}`;
+    g += puffs.filter(q => q[3]).map(q => dot(q, -1, 'url(#dots)') + spiral(q)).join('');
+  }
+  g += fill(4.5, '#0b0716') + fill(0, 'url(#blue)');
+  g += `<path d="${line(-8)}" fill="none" stroke="#b98e28" stroke-width="4.2"/><path d="${line(-8)}" fill="none" stroke="#f3e9a1" stroke-width="1.8" stroke-dasharray="3.5 8.5"/>`;
+  $(id).innerHTML = g;
+}
+// Heading letters: our own, as if cut with a flat brush: straight strokes, uneven width, slanted ends, ragged edges.
+// Strokes run through the points given; capitals are 100 high. [strokes, width]
+const LETTERS = {
+  A:['8 103 46 -2|42 0 82 99|25 68 68 58',86], B:['16 2 21 99|~5 11 50 1 72 24 23 47|~21 46 66 48 76 82 13 99',78],
+  C:['~72 27 58 -3 22 12 4 58 22 102 76 82',78], D:['15 2 21 99|~3 10 52 1 88 42 66 86 13 99',86], E:['15 3 21 97|3 12 68 -1|19 51 57 42|13 98 74 85',76],
+  F:['15 3 17 106|3 12 72 -3|17 53 58 42',72], G:['~75 27 60 -5 22 12 3 62 28 100 60 68|40 61 77 50 67 110',86], H:['14 1 18 99|72 -2 67 102|15 55 70 44',86],
+  I:['17 -1 22 101',40], K:['15 0 18 101|68 -2 20 56|30 44 76 100',82], L:['19 -2 17 97|10 98 70 82',72], M:['7 101 20 1|17 0 49 64|46 64 81 -3|78 -1 90 101',100],
+  N:['12 102 16 1|13 0 67 98|66 103 73 -3',88], O:['~52 2 22 6 4 52 22 98 58 100 82 54 66 6 36 4',88], P:['17 1 21 105|~5 12 58 -2 80 28 22 57',76],
+  R:['15 2 21 101|~5 12 56 -2 76 26 23 49|29 46 79 100',82], S:['~68 20 46 -6 2 16 26 44 66 58 62 92 34 104 5 80',74], T:['0 15 83 0|43 7 38 105',82],
+  U:['~12 -1 13 60 20 102 62 102 69 60 73 -3',86], V:['5 1 41 102|37 101 79 -4',82], W:['4 0 27 101|25 100 50 38|48 38 72 101|69 100 97 -4',102],
+  X:['7 3 74 100|73 -3 5 103',80], Y:['5 1 41 52|80 -4 26 108',82] };
+const LOWEST = 215;
+function heading(word) {
+  let seed = [...word].reduce((n, c) => n * 31 + c.charCodeAt(0), 7) % 2147483646 + 1;
+  const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, off = n => (rnd() * 2 - 1) * n;
+  // One stroke: its outline, walked down one side and back up the other.
+  const brush = (points, base) => {
+    const p = []; // more points on the way, each a little off the line
+    for (let i = 0; i + 1 < points.length; i++) {
+      const [ax, ay] = points[i], [bx, by] = points[i + 1], n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / 10));
+      for (let k = i ? 1 : 0; k <= n; k++) p.push([ax + (bx - ax) * k / n, ay + (by - ay) * k / n, k === 0 || k === n]);
+    }
+    const left = [], right = [], last = p.length - 1, heavy = rnd() < .5;
+    p.forEach(([x, y], i) => {
+      const a = p[Math.max(0, i - 1)], b = p[Math.min(last, i + 1)];
+      const u = [x - a[0], y - a[1]], v = [b[0] - x, b[1] - y], one = q => { const l = Math.hypot(...q); return l ? [q[0] / l, q[1] / l] : null; };
+      const d1 = one(u) || one(v), d2 = one(v) || one(u), m = one([d1[0] + d2[0], d1[1] + d2[1]]) || d1;
+      const miter = Math.min(1.35, 1 / Math.max(.5, m[0] * d1[0] + m[1] * d1[1])), t = i / last;
+      const w = base / 2 * miter * (heavy ? 1.2 - .42 * t : .84 + .34 * t) * (1 - .2 * Math.sin(Math.PI * t));
+      const lean = i === 0 ? -4 - rnd() * 5 : i === last ? 4 + rnd() * 5 : 0; // slanted ends
+      left.push([x - m[1] * (w + off(1.15)) + m[0] * lean, y + m[0] * (w + off(1.15)) + m[1] * lean]);
+      right.push([x + m[1] * (w + off(1.15)) - m[0] * lean * .3, y - m[0] * (w + off(1.15)) - m[1] * lean * .3]);
+    });
+    return 'M' + [...left, ...right.reverse()].map(q => q.map(v => v.toFixed(1)).join(' ')).join('L') + 'Z';
+  };
+  let x = 0, paths = '';
+  const spots = []; // every corner of every letter, to place the word by
+  [...word.toUpperCase()].forEach((c, i) => {
+    const [strokes, w] = LETTERS[c], k = i ? .98 + off(.1) : 1.5, turn = i ? off(6) : -2, down = i ? off(6) : 10;
+    const d = strokes.split('|').map(s => { const bent = s[0] === '~', n = s.replace('~', '').split(' ').map(Number); let q = []; for (let j = 0; j < n.length; j += 2) q.push([n[j] + off(1.6), n[j + 1] + off(1.6)]); for (let cut = bent ? 2 : 0; cut--;) q = q.flatMap(([x, y], j) => j + 1 < q.length ? [...(j ? [] : [[x, y]]), [x * .75 + q[j + 1][0] * .25, y * .75 + q[j + 1][1] * .25], [x * .25 + q[j + 1][0] * .75, y * .25 + q[j + 1][1] * .75], ...(j + 2 < q.length ? [] : [q[j + 1]])] : []);
+      return brush(q, i ? 18.5 : 16.5); }).join('');
+    const move = new DOMMatrix().translate(x, down - 100 * k).translate(w * k / 2, 50 * k).rotate(turn).translate(-w * k / 2, -50 * k).scale(k);
+    for (const [, a, b] of d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)) spots.push(move.transformPoint({x: +a, y: +b}));
+    paths += `<path transform="translate(${(x).toFixed(1)} ${(down - 100 * k).toFixed(1)}) rotate(${turn.toFixed(1)} ${w * k / 2} ${50 * k}) scale(${k.toFixed(3)})" d="${d}"/>`;
+    x += (w + 9) * k - (i ? 0 : 6);
+  });
+  const layer = (w, col, dx = 0, dy = 0) => `<g transform="translate(${dx} ${dy})" fill="${col}" stroke="${col}" stroke-width="${w}">${paths}</g>`;
+  // As large as fits between the screen's top (8) and the frame below (its edge is at 224): nothing goes under it.
+  const lean = new DOMMatrix().rotate(-5), ys = spots.map(p => lean.transformPoint(p).y), high = Math.min(...ys) - 7, low = Math.max(...ys) + 14;
+  const size = Math.min(1.02, 700 / x, (LOWEST - 8) / (low - high));
+  $('#heading').innerHTML = `<defs><linearGradient id="hg" x1="0" y1="-125" x2="0" y2="14" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b4ff00"/><stop offset=".42" stop-color="#4bd23c"/><stop offset=".72" stop-color="#1f9a9c"/><stop offset="1" stop-color="#1a5fe6"/></linearGradient></defs>
+    <g transform="translate(154 ${(LOWEST - low * size).toFixed(1)}) rotate(-5) scale(${size.toFixed(4)})" stroke-linejoin="round">${layer(14, '#07040f', 6, 7)}${layer(14, '#07040f')}${layer(6, '#fff')}
+    ${fillLayer(paths)}</g>`;
+}
+// The colour runs over the whole word, not over each letter: a mask of the letters over one rectangle.
+const fillLayer = paths => `<mask id="hm" maskUnits="userSpaceOnUse" x="-60" y="-260" width="1400" height="420"><g fill="#fff">${paths}</g></mask><rect x="-60" y="-260" width="1400" height="420" fill="url(#hg)" mask="url(#hm)"/>`;
+function star(g, x, y, r, col) { g.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + .16 + i * Math.PI / 5, q = i % 2 ? r * .42 : r; g.lineTo(x + q * Math.cos(a), y + q * Math.sin(a)); } g.closePath(); g.fillStyle = col; g.fill(); }
+function scene(g, k, o) {
+  g.fillStyle = '#4b184d'; g.fillRect(0, 0, 920, 436);
+  const back = g => { for (let i = 0; i < 9; i++) star(g, 50 + i * 104, 96 + (i % 2) * 210, 46, i % 2 ? '#872471' : '#302079'); };
+  g.save(); if (k === 'dof' && o.v) g.filter = 'blur(9px)'; back(g); g.restore();
+  if (k === 'blur' && o.v) for (let i = 12; i > 0; i--) { g.globalAlpha = .07; star(g, 460 - i * 17, 226, 168, '#fff588'); }
+  g.globalAlpha = 1; star(g, 460, 226, 180, '#0b0716'); star(g, 460, 226, 160, '#fff588');
+}
+
+function example(k, v) { // the option's effect, shown on our own drawing
+  const g = $('#shot').getContext('2d');
+  if (k === 'blur') { scene(g, 'none', {}); if (v < 2) { for (let i = v ? 6 : 12; i > 0; i--) { g.globalAlpha = .07; star(g, 460 - i * 17, 226, 168, '#fff588'); } g.globalAlpha = 1; star(g, 460, 226, 180, '#0b0716'); star(g, 460, 226, 160, '#fff588'); } return; }
+  const px = k === 'size' ? [7, 4.5, 2.5, 1][v] : k === 'edge' ? [7, 1, 1, 1, 1, 1][v] : 1;
+  if (px <= 1) { if (k === 'edge') g.filter = `blur(${[0, 0, .8, .4, 1.2, 2.6][v]}px)`; scene(g, k, {v}); g.filter = 'none'; return; }
+  const big = new OffscreenCanvas(920, 436); scene(big.getContext('2d'), k, {v});
+  const s = new OffscreenCanvas(920 / px, 436 / px), t = s.getContext('2d'); t.imageSmoothingEnabled = false; t.drawImage(big, 0, 0, s.width, s.height);
+  g.imageSmoothingEnabled = false; g.drawImage(s, 0, 0, 920, 436);
+}
+if (ask.has('ribbon')) { const low = ask.get('ribbon') === 'low'; band(low ? '#low' : '#top', !low);
+  if (low) $('#art').setAttribute('viewBox', '620 800 1920 1080'); } // the lower right corner, 1300 x 280
+if (ask.has('heading')) { heading(ask.get('heading')); $('#heading').setAttribute('viewBox', '110 0 1920 1080'); }
+if (ask.has('example')) example(ask.get('example'), +ask.get('v'));
+// The eight JoJos' eyes as cut-in panels, part 1 to 8 (536 x 128, 28 from the picture's edges), from the game's promotional
+// picture. [centre of the face in pic0.png, its pixels per unit]
+if (ask.has('eyes')) {
+  const faces = [[272, 668, 1.45], [338, 512, 1.55], [512, 196, 2.35], [1422, 170, 2.35], [1636, 752, 1.6], [1606, 352, 1.55], [462, 766, 1.45], [982, 206, 1.6]];
+  const x = 34, y = 28, w = 524, h = 128, gap = 5, lean = 16, one = (w - gap * 7) / 8, pic = ask.get('eyes');
+  $('#art').innerHTML = `<filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#0a0214" flood-opacity=".6"/></filter><g filter="url(#sh)">` +
+    faces.map(([cx, cy, k], i) => {
+      const l = x + i * (one + gap), p = `M${l + lean / 2} ${y}L${l + one + lean / 2} ${y}L${l + one - lean / 2} ${y + h}L${l - lean / 2} ${y + h}Z`;
+      return `<clipPath id="e${i}"><path d="${p}"/></clipPath><path d="${p}" fill="#0b0716" stroke="#0b0716" stroke-width="11" stroke-linejoin="round"/><path d="${p}" stroke="#f1f0ec" stroke-width="5" stroke-linejoin="round"/><image clip-path="url(#e${i})" href="${pic}" x="${l + one / 2 - cx / k}" y="${y + h * .47 - cy / k}" width="${1920 / k}" height="${1080 / k}"/>`;
+    }).join('') + '</g>';
+}
+document.title = 'ready';
+</script></body></html>

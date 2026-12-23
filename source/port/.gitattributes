@@ -1,0 +1,6 @@
+# git apply needs the patches byte-exact with the LF sources they change, on any core.autocrlf
+# (from SpartanPort's .gitattributes). Shell scripts must stay LF for bash.
+*.patch text eol=lf
+*.sh text eol=lf
+# Checksum lists are read by sha256sum -c, which needs plain LF lines.
+*.sha256 text eol=lf

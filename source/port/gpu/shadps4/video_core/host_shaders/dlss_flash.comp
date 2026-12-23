@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// spartanport: sudden whole-picture colour changes under DLSS in Eyes of Heaven (vk_dlss.h). When
+// the picture switches colour from one frame to the next (Grateful Dead's purple gas thickening
+// as the camera turns, Diavolo's red time-erase), DLSS kept blending the old colour in for several
+// frames: the shown picture took a hue neither frame had. Measured on dumped frames (2026-11-15):
+// the input's average blue jumped by 0.09-0.11 in one frame and DLSS's output was still 0.03 off
+// three frames later; DLSS's own bias-to-current-colour hint (the mask below) barely changed that.
+// Normal play moves the average under 0.01.
+//
+// Mode 0 (one 16 x 16 group): the input's average colour over a 64 x 36 grid, against last
+// frame's (state pixel 0). The hint, 0 to 1, goes to state pixel 1; after a switch it fades over a
+// few frames (x 0.6 per frame) while DLSS's history catches up.
+// Mode 1 (16 x 16 groups over the render size): every mask pixel gets the hint (DLSS's input).
+// Mode 2 (16 x 16 groups over the output size, after DLSS): the shown picture is mixed towards the
+// game's frame by the hint, so the switch shows as the game drew it.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform texture2D color;
+layout(binding = 1, rgba32f) uniform image2D state;
+layout(binding = 2, r32f) uniform writeonly image2D mask;
+layout(binding = 3, rgba8) uniform image2D result;
+
+layout(push_constant) uniform Push {
+    uint mode;
+    uint width;  // the render size: the part of `color` DLSS reads
+    uint height;
+} push;
+
+shared vec3 sums[256];
+
+void main() {
+    const ivec2 size = ivec2(push.width, push.height);
+    if (push.mode == 0u) {
+        const uint t = gl_LocalInvocationIndex;
+        vec3 sum = vec3(0.0);
+        for (uint i = t; i < 64u * 36u; i += 256u) {
+            const vec2 cell = vec2(float(i % 64u), float(i / 64u)) + 0.5;
+            const ivec2 p = ivec2(cell * vec2(size) / vec2(64.0, 36.0));
+            sum += texelFetch(color, p, 0).rgb;
+        }
+        sums[t] = sum;
+        barrier();
+        for (uint s = 128u; s > 0u; s >>= 1u) {
+            if (t < s) {
+                sums[t] += sums[t + s];
+            }
+            barrier();
+        }
+        if (t == 0u) {
+            const vec3 average = sums[0] / float(64 * 36);
+            const vec4 last = imageLoad(state, ivec2(0, 0));
+            const float last_hint = imageLoad(state, ivec2(1, 0)).x;
+            const vec3 d = abs(average - last.rgb);
+            const float change = last.a > 0.5 ? max(max(d.r, d.g), d.b) : 0.0;
+            float hint = max(smoothstep(0.02, 0.06, change), last_hint * 0.6);
+            if (hint < 0.05) {
+                hint = 0.0;
+            }
+            imageStore(state, ivec2(0, 0), vec4(average, 1.0));
+            imageStore(state, ivec2(1, 0), vec4(hint, change, 0.0, 0.0));
+        }
+        return;
+    }
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const float hint = imageLoad(state, ivec2(1, 0)).x;
+    if (push.mode == 1u) {
+        if (any(greaterThanEqual(pixel, size))) {
+            return;
+        }
+        imageStore(mask, pixel, vec4(hint));
+        return;
+    }
+    const ivec2 out_size = imageSize(result);
+    if (hint <= 0.0 || any(greaterThanEqual(pixel, out_size))) {
+        return;
+    }
+    const ivec2 source = min(ivec2((vec2(pixel) + 0.5) * vec2(size) / vec2(out_size)), size - 1);
+    const vec4 shown = imageLoad(result, pixel);
+    imageStore(result, pixel, vec4(mix(shown.rgb, texelFetch(color, source, 0).rgb, hint), shown.a));
+}

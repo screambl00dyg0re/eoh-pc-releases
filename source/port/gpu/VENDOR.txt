@@ -1,0 +1,34 @@
+Vendored from https://github.com/shadps4-emu/shadPS4 commit b4e7ae776071ceb1dd35004577a8719481e1d258 (GPL-2.0-or-later).
+Directories: src/video_core, src/shader_recompiler, src/common, src/core/libraries/{gnmdriver,videoout}, externals/gcn, externals/sirit, externals/half.
+Also: src/core/libraries/kernel/{orbis_error,posix_error,time,process,equeue}.h, equeue.cpp, src/core/libraries/error_codes.h, src/core/platform.h, src/core/libraries/system/{userservice,systemservice}.h.
+Also: src/core/libraries/avplayer (without the handle streamer), src/core/libraries/videodec/video_utils.{h,cpp}.
+Local changes are marked with "spartanport:" comments.
+Backported from upstream after b4e7ae7 (2026-10-02), correctness fixes:
+  233562929 V_INTERP_MOV_F32 P10/P20 selectors (#5087), d96278e1e compute shader floating-point
+  mode (#5126), e518a6515 S_SUBB_U32 SCC wrap (#5031), 282e5c792 S_ADDC_U32 SCC carry-out (#5030),
+  fb6367d29 32-bit literals in the high dword of 64-bit floats (#5114), 94e217781 V_BFM_B32 (#5185),
+  d1cb90dbb ADDC (#5200), dd43d1cac V_CVT_PK_U8_F32 (#5194), ef08b1e1f V_ALIGNBIT/ALIGNBYTE (#5186).
+  0f6d1b870 stable SlotVector address-space reservation (#5212), adapted to the existing API.
+  359234bbb SlotVector allocation bitset bounds check (#5158).
+  ca36c7e31 subresource extents compared per dimension (#5524).
+  afde63182 buffer image copies between different layer counts (#5299).
+  b3d46e96f every shared mip level copied in CopyImageWithBuffer (#5368).
+  7ea677e56 packet sizes read before the packet runs (#5541).
+  2338a06f9 device-scaled texture GC floors only (#5193), via Julio Cacko c7d495ce3d.
+Taken from FelipePrado0/SpartanPort after our copy of 2026-11-03 (crashes and freezes, 2026-12-22):
+  c897dcf5 (TheTurtle, shadPS4 #5261), d698ec9f, b9e687e9 (Felipe Prado): depth copies through a sized buffer.
+  88486eec (Henrique Possatto), 90c0963e (Mahdi Akbari Zarkesh): registers kept across NVIDIA's pipeline key query.
+  59304510 (Julio Cacko): swapchain recreation waits with the queue lock held (without its AA pass part).
+  21db7f29: memory calls touch the game's pages outside the lock. a94665cd (Ronny Stiftel): guarded descriptor reads.
+  4d153594: unsupported surface formats. 61e307d1 (Marcin Mitura, shadPS4 #5406): constant-engine waits.
+  05607d87 (nikmparis217-ux, shadPS4 #5463), e94af876 (Mahdi Akbari Zarkesh): compute queue slots.
+  9e9cd330: one SDL audio start at a time.
+  Pull request 670 (Samyk000), its small parts only: device-address memory flag, wait stages, page table barrier.
+Online play (gpu/net.cmake), from shadPS4 main commit 143b58a (2026-11-16), GPL-2.0-or-later:
+  src/core/net, src/core/libraries/{net,network (netctl, net_ctl_obj, http), np (np_common,
+  np_manager, signaling_handler, np_handler, np_matching2, np_signaling, np_web_api, np_auth,
+  np_score, np_tus, np_utility), rtc/rtc.h, invitation_dialog.h, game_custom_data_dialog.h,
+  system/commondialog.h}, src/shadnet (client, server_probe, shadnet.proto), parts of src/common,
+  and tests/network (as port/tests/net). Glue for the port is in gpu/netshim (ours).
+  third_party/wepoll from shadps4-emu/ext-wepoll dist branch d3bb810 (BSD-2-Clause, LICENSE kept).
+  third_party/cpp-httplib 0.45.0 from shadexternals/cpp-httplib 28f8264 (MIT, LICENSE kept).

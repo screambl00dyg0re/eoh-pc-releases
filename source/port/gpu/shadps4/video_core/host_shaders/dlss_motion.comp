@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// spartanport: DLSS's motion vectors in Eyes of Heaven (vk_dlss.h). The object motion pass
+// (vk_object_motion.h) wrote, for the scene's draws, each pixel's motion (previous minus current,
+// pixels), whether the draw had last frame's positions, and the pixel's depth. Where that draw is
+// still the visible surface (its depth is the scene depth's), the motion goes to DLSS; elsewhere
+// zero, and Streamline works out the camera's motion from the depth (mvec.hlsl: a zero value, or
+// one outside -1..1, is replaced; a value v is otherwise taken as -v * mvecScale * size pixels,
+// mvecScale 1 here).
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D object_motion; // dx, dy, valid, depth
+layout(binding = 1) uniform texture2D scene_depth;
+layout(binding = 2, rg16f) uniform writeonly image2D motion;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(motion);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+    const vec4 object = texelFetch(object_motion, pixel, 0);
+    const float depth = texelFetch(scene_depth, pixel, 0).r;
+    vec2 value = vec2(0.0);
+    // Same surface: the depths agree to 0.2% of the distance (stored depth ~ 1 - n / distance).
+    if (object.z > 0.5 && abs(object.w - depth) <= 0.002 * max(1.0 - depth, 1e-6) + 1e-7) {
+        value = -object.xy / vec2(size);
+        if (all(equal(value, vec2(0.0)))) {
+            value.x = 1e-6; // still on screen, not "unknown": a negligible step
+        }
+    }
+    imageStore(motion, pixel, vec4(value, 0.0, 0.0));
+}

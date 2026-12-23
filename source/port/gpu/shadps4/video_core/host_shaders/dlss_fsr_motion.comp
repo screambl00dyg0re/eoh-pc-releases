@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// spartanport: AMD FSR's motion vectors in Eyes of Heaven (vk_dlss.h, FSR 3.1 and FSR 4). DLSS
+// works out the camera's motion itself from the depth (Streamline's mvec.hlsl); FSR takes every
+// pixel's motion as given: previous position minus current, in render pixels. So:
+//  - where the object motion pass (vk_object_motion.h) has the visible surface's own motion (the
+//    characters; same test as dlss_motion.comp: its depth is the scene depth's), that motion;
+//  - elsewhere the camera's: the pixel's clip position (x, y, stored depth, 1), taken to last
+//    frame's clip space by clip_to_prev (row vectors, the matrix DLSS gets, Dlss::Pass::Run), with
+//    y up in clip space;
+//  - zero without a camera (a bridged frame).
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D object_motion; // dx, dy, valid, depth
+layout(binding = 1) uniform texture2D scene_depth;
+layout(binding = 2, rg16f) uniform writeonly image2D motion;
+
+layout(push_constant) uniform Params {
+    mat4 clip_to_prev; // uploaded row by row: as a GLSL matrix it is the transpose, so q = M * p
+    uint flags;        // 1: camera motion, 2: object motion
+};
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(motion);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+    const float depth = texelFetch(scene_depth, pixel, 0).r;
+    vec2 value = vec2(0.0);
+    if ((flags & 2u) != 0u) {
+        const vec4 object = texelFetch(object_motion, pixel, 0);
+        if (object.z > 0.5 && abs(object.w - depth) <= 0.002 * max(1.0 - depth, 1e-6) + 1e-7) {
+            imageStore(motion, pixel, vec4(object.xy, 0.0, 0.0));
+            return;
+        }
+    }
+    if ((flags & 1u) != 0u) {
+        const vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+        const vec4 q = clip_to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+        if (q.w > 1e-6) {
+            const vec2 previous = vec2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5);
+            value = (previous - uv) * vec2(size);
+        }
+    }
+    imageStore(motion, pixel, vec4(value, 0.0, 0.0));
+}

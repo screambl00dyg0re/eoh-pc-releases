@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* What Windows shows about a program: Task Manager, the firewall's question, the volume mixer and the file's
+ * Properties all use EOH_DESCRIPTION instead of the file name. The .rc file defines EOH_DESCRIPTION and EOH_FILE first.
+ * Not a .h file: the resource compiler ignores everything but #defines in those. */
+#include <winver.h>
+#include "eoh_version.h"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION EOH_VERSION_NUMBERS
+PRODUCTVERSION EOH_VERSION_NUMBERS
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Eyes of Heaven PC port (unofficial fan project)"
+            VALUE "FileDescription", EOH_DESCRIPTION
+            VALUE "FileVersion", EOH_VERSION_TEXT
+            VALUE "InternalName", EOH_FILE
+            VALUE "OriginalFilename", EOH_FILE
+            VALUE "ProductName", "Eyes of Heaven PC port"
+            VALUE "ProductVersion", EOH_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

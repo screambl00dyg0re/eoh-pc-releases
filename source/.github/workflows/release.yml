@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds the Windows release of the Eyes of Heaven port: compiles, runs the tests (those that need
+# no game files), fetches NVIDIA Streamline and AMD FSR 4 from their official sources (checked
+# against the files tested on the owner's PC), packages it, and keeps the player zip, a source zip
+# and their SHA-256 sums as this run's artifact. Nothing of the game is involved.
+# Publishing to the public releases repository is a separate, manual step:
+#   bash port/tools/publish_release.sh vX.Y.Z (a draft release there; the owner publishes it).
+name: Release build
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to show in the launcher (e.g. v0.1.0-test)
+        required: true
+        default: v0.0.0-test
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      EOH_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          update: true
+          install: >-
+            git patch perl unzip
+            curl
+      # The versions of the PC the release was tested on, checked by SHA-256, so players get what was tested.
+      - name: Build tools and libraries (fixed versions)
+        run: |
+          list=$PWD/port/packaging/windows/build-packages.sha256
+          mkdir -p /tmp/packages && cd /tmp/packages
+          grep -v '^#' "$list" | tr -d '\r' > sums
+          awk '{print "url = \"https://mirror.msys2.org/mingw/clang64/" $2 "\"\noutput = \"" $2 "\""}' sums > urls
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --parallel --parallel-max 8 -K urls
+          sha256sum -c --quiet sums
+          pacman -U --noconfirm --needed $(awk '{print $2}' sums)
+          pacman -Q | grep clang-x86_64 | sed 's/ /-/' | sort > have
+          awk '{print $2}' sums | sed -E 's/-(any|x86_64)\.pkg\.tar\.zst$//' | sort > want
+          other=$(comm -3 want have)
+          [[ -z $other ]] || { echo "Not the tested packages:"; echo "$other"; exit 1; }
+          echo "$(wc -l < want) packages, all in the tested versions"
+      - name: Version
+        run: |
+          [[ $EOH_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Bad version '$EOH_VERSION'"; exit 1; }
+          echo "Building $EOH_VERSION"
+      - name: NVIDIA Streamline (DLSS)
+        run: bash port/tools/fetch_streamline.sh "$PWD/streamline"
+      - name: AMD FSR 4 files
+        working-directory: port
+        run: |
+          bash tools/fetch_fsr4_assets.sh
+          bash tools/fsr4_optimize.sh
+          (cd fsr4_shaders && sha256sum -c --quiet ../packaging/windows/fsr4_shaders.sha256)
+          echo "FSR 4: identical to the tested files"
+      - name: Build and test
+        working-directory: port
+        timeout-minutes: 45 # about 20 are needed; a test that hangs must not use up two hours
+        run: STREAMLINE_BIN="$(cd .. && pwd)/streamline" bash build.sh --test
+      - name: Package
+        working-directory: port
+        run: |
+          STREAMLINE_BIN="$(cd .. && pwd)/streamline" bash packaging/windows/package_eoh.sh
+          mkdir -p ../release
+          cp dist/eyes-of-heaven-windows.zip "../release/EyesOfHeaven-PC-$EOH_VERSION-Windows-x64.zip"
+      - name: Source zip (GPL)
+        run: |
+          python -I - "release/EyesOfHeaven-PC-$EOH_VERSION-source.zip" <<'PY'
+          import subprocess, sys, zipfile
+          files = subprocess.run(["git", "ls-files", "--recurse-submodules", "-z"], capture_output=True,
+                                 check=True).stdout.decode().split("\0")
+          with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+              for f in filter(None, files):
+                  z.write(f, "eoh-pc/" + f)
+          print(len(files) - 1, "files")
+          PY
+          cd release && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.EOH_VERSION }}
+          path: release/
+          retention-days: 30
+          compression-level: 0
