@@ -5,12 +5,13 @@ You don't need to know how to code. Right now the most useful thing you can do i
 ## What I need tested the most
 
 - **Online with real people**: 60 FPS matches, Doubles with 3 or 4 players, Wi-Fi, and players far away from each other.
+- **Slow and old PCs**, with the launcher's **Low-end PC** setting. Tell me your graphics card and how it runs.
 - **AMD and Intel graphics cards.** Even "it works fine on my card" helps, just tell me which card.
 - **Story Mode at 60 FPS**: anything that's too fast, too slow or out of sync.
 
 ## Reporting a bug
 
-1. Click **Report a problem** in the launcher, before you start the game again. It saves one zip on your Desktop. Your Windows user name is removed, and no game files or passwords are in it.
+1. Click **Report a problem** in the launcher's Settings. It saves one zip on your Desktop. Your Windows user name is removed, and no game files or passwords are in it.
 2. [Open a bug report](../../issues/new/choose) and attach the zip.
 3. Tell me what happened, what you expected, and how to make it happen again. For online, also say wired or Wi-Fi, and roughly where you are.
 

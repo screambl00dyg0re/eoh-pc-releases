@@ -10,16 +10,24 @@
 
 ### [Download the latest beta](../../releases)
 
-[The files you need](#the-game-files-you-need) · [Getting started](#getting-started) · [Play online](#play-online) · [Features](#features) · [FAQ](#faq) · [Report a bug](../../issues/new/choose)
+[The files you need](#the-game-files-you-need) · [Getting started](#getting-started) · [Play online](#play-online) · [Features](#features) · [FAQ](#faq) · [Report a bug](../../issues/new/choose) · [Español](README.es.md)
 
 </div>
 
+<h3><picture><img src="pictures/headings/what-is-this.png" alt="What is this?" width="100%"></picture></h3>
+
+Eyes of Heaven is CyberConnect2's 2v2 JoJo game, with more than 50 characters from all over the series. It came out on PlayStation in 2015 and 2016, and that's where it stayed.
+
+This is a free fan project that makes the PS4 game run on Windows by itself, no emulator needed. You bring your own copy of the game and the port does the rest. It also adds things the game never had: 60 FPS, up to 4K, rollback online play, a Photo Mode and mod support.
+
+**Want to know what changed in the newest version?** That's all on the [Releases](../../releases) page. This page is about the port in general.
+
 > [!IMPORTANT]
-> **No game files are included.** You need your own dump of your own copy of the European PS4 game, **CUSA04909, version 01.00** (no update). Please don't ask for the game or share it here.
+> **No game files are included.** You need your own dump of your own copy of the European PS4 game, **CUSA04909, version 01.00** (no update). The only things in here from the game are its logo and its promotional picture, which belong to their owners. Please don't ask for the game or share it here.
 
 <table>
   <tr>
-    <td width="50%"><img src="pictures/dio-the-world.jpg" alt="DIO and The World in front of a green moon"></td>
+    <td width="50%"><img src="pictures/king-crimson.jpg" alt="Diavolo and King Crimson"></td>
     <td width="50%"><img src="pictures/crazy-diamond-rush.jpg" alt="Josuke and Crazy Diamond landing a rush of punches"></td>
   </tr>
   <tr>
@@ -29,7 +37,7 @@
 </table>
 
 <details>
-<summary><b>More screenshots</b></summary>
+<summary><picture><img src="pictures/headings/more-screenshots.png" alt="More screenshots (click to open)" width="93%" align="middle"></picture></summary>
 <br>
 <table>
   <tr>
@@ -41,7 +49,7 @@
     <td><img src="pictures/iggy.jpg" alt="Iggy and The Fool"></td>
   </tr>
   <tr>
-    <td><img src="pictures/king-crimson.jpg" alt="Diavolo and King Crimson"></td>
+    <td><img src="pictures/dio-the-world.jpg" alt="DIO and The World in front of a green moon"></td>
     <td><img src="pictures/star-platinum.jpg" alt="Star Platinum in the middle of a rush"></td>
   </tr>
   <tr>
@@ -51,34 +59,37 @@
 </table>
 </details>
 
-## ONLINE MULTIPLAYER IS HERE!
+<h3><picture><img src="pictures/headings/online-is-here.png" alt="ONLINE MULTIPLAYER IS HERE!" width="100%"></picture></h3>
 
 Singles and Doubles, up to 4 players, with **rollback netcode** at 30 or 60 FPS. Bring your buds, or go beat up a stranger. It's a beta and it's open for testing right now, so any and all feedback is more than welcome. Please let me know how it goes for you.
 
 **Most importantly: have fun!**
 
-## The game files you need
+<a name="the-game-files-you-need"></a>
+<h3><picture><img src="pictures/headings/files-you-need.png" alt="The game files you need" width="100%"></picture></h3>
 
 This is the confusing part, so here it is up front. You need the **whole extracted game folder**, and these four have to be in it:
 
 <img src="pictures/game-files.png" alt="Your game folder needs eboot.bin, data, sce_sys and sce_module. A .pkg file, the Japanese or US version, an updated game, or only some of the files won't work." width="100%">
 
-If `eboot.bin`, `sce_sys` or `sce_module` is missing, the launcher tells you. You don't need anything from the PS4's own system software.
+If something's missing, the launcher tells you which one. You don't need anything from the PS4's own system software.
 
-## Getting started
+<a name="getting-started"></a>
+<h3><picture><img src="pictures/headings/getting-started.png" alt="Getting started" width="100%"></picture></h3>
 
-1. Download `EyesOfHeaven-PC-<version>.zip` from [Releases](../../releases) and extract the whole folder somewhere normal, like `C:\Games\EyesOfHeaven`.
+1. Download `EyesOfHeaven-PC-<version>-Windows-x64.zip` from [Releases](../../releases) and extract the whole folder somewhere normal, like `C:\Games\EyesOfHeaven`.
 2. Open **`Eyes of Heaven.exe`**. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the program isn't digitally signed).
-3. Choose your game folder, the one with `eboot.bin` in it. The launcher checks it for you.
-4. Pick your edge smoothing (the best one for your graphics card is suggested), then click **Play**. That's it.
+3. Drop your game folder on the window. It checks everything for you.
+4. Click **Play**. That's it. The launcher already picked the best picture settings for your PC.
 
 The first start and the first fight load slower than later ones. That's normal.
 
-**Updating:** extract the new zip over the old folder. Your saves and settings are in the `user` folder, so keep that one.
+**Updating:** the launcher tells you when a new version is out and can install it for you. On beta 5 or older, or prefer to do it yourself? Extract the new zip over the old folder. Your saves and settings are in the `user` folder, so keep that one.
 
-## Play online
+<a name="play-online"></a>
+<h3><picture><img src="pictures/headings/play-online.png" alt="Play online" width="100%"></picture></h3>
 
-1. Start **`Play online.bat`** instead of `Eyes of Heaven.exe`. The first time, it asks for the name other players will see. Then click **Play**.
+1. Click **Online** in the launcher.
 2. In the game: **Online battle > Player Match**, then **Singles** or **Doubles**.
 3. **Host Match** makes a room. **Quick Match** and **Custom Match** join one.
 
@@ -87,45 +98,52 @@ The first start and the first fight load slower than later ones. That's normal.
 - **30 or 60 FPS:** if one player is on 30, the whole room plays at 30, so nobody gets an edge. Don't want that? Turn on **60 FPS players only**.
 - **Strict router?** If you two can't connect directly, the match goes through a relay server by itself. Nothing to set up.
 
-## Features
+<a name="features"></a>
+<h3><picture><img src="pictures/headings/features.png" alt="Features" width="100%"></picture></h3>
 
 | Feature | What you get |
 |---|---|
 | **60 FPS** | With the game's timing fixed to match: fights, the match timer, voice lines, Dual Heat Attacks, cutscenes and menus play at their original pace. The original 30 is still there if you want it. |
-| **Graphics** | 1080p, 1440p or 4K. NVIDIA DLSS, AMD FSR 4 and FSR 3.1, SMAA or FXAA. Up to 16x texture filtering. |
+| **Graphics** | 720p up to 4K. NVIDIA DLSS, AMD FSR 4 and FSR 3.1, SMAA or FXAA. Up to 16x texture filtering. |
+| **Slow PCs** | Pick **Low-end PC** in the launcher: 30 FPS, 3D at 720p, and the menus and health bars stay sharp. |
 | **Online** | Rollback netcode, Singles and Doubles, friends, invites, and a relay for strict routers. |
-| **A menu in the game** | Graphics, button mapping, sound, trophies, cheats and more, in ten languages. Press F1, or R3 + L2. |
+| **A menu in the game** | Made to look like it was always there. Graphics, buttons, sound, trophies and more, in ten languages. Press F1, or R3 + L2. |
+| **Your language** | The game's own English, French, Italian or Spanish. It follows Windows, or pick one in the menu. The voices are Japanese. |
+| **Photo Mode** | Stop a fight or a cutscene and fly the camera around it. |
 | **Mods** | Drop `.cpk` mods in the `mods` folder. Your game folder is never changed. |
 | **Cheats** | Gold, unlock everything, full HH gauge and more. Fight cheats switch off online. |
-| **Steam and Discord** | **Add to Steam** in the launcher puts the game in your library with its cover pictures. Discord can show who you're fighting as. |
+| **Steam and Discord** | **Add to Steam** in the launcher's Settings adds the game, plus a second entry that goes straight into online play. Discord can show who you're fighting as. |
 | **Fixes** | The voice lines that cut out under emulation play properly, and two start-up freezes are gone. |
 
-## What your PC needs
+<div align="center"><img src="pictures/menu.png" alt="The port's own menu in the game" width="75%"></div>
+
+<a name="what-your-pc-needs"></a>
+<h3><picture><img src="pictures/headings/your-pc.png" alt="What your PC needs" width="100%"></picture></h3>
 
 - Windows 10 (1903 or newer) or Windows 11, 64-bit
 - A graphics card with Vulkan 1.3 and an up-to-date driver. NVIDIA GTX 900, AMD RX 400, Intel Arc or newer is a sensible minimum, but I can't test every card
 - A 64-bit processor with AVX (Intel 2011 or newer, AMD FX or newer)
 - A controller is best. Keyboard works too
+- Is it slow? Open **Picture** in the launcher and pick **Low-end PC**
 
-## Where it's at
+<h3><picture><img src="pictures/headings/where-its-at.png" alt="Where it's at" width="100%"></picture></h3>
 
 This is a beta. Story Mode, Free Battle, online and the menus are playable, but it's only been tested on a few PCs so far, mostly NVIDIA. One AMD laptop crashed on start-up, so reports from AMD players help a lot.
 
-Coming up next: online play right from the launcher, more online testing with real people, Xbox button icons, and smoother story cutscenes at 60 FPS. After online is solid, I want couch co-op in there.
+Coming up next: more online testing with real people, Xbox button icons, and smoother story cutscenes at 60 FPS. After online is solid, I want couch co-op in there.
 
 Known issues are listed with each [release](../../releases).
 
-## Reporting a bug
+<h3><picture><img src="pictures/headings/reporting-a-bug.png" alt="Reporting a bug" width="100%"></picture></h3>
 
-Click **Report a problem** in the launcher **before you start the game again** (starting it again can replace the logs). It saves a zip on your Desktop with the game's logs and your PC details. Your Windows user name is removed, and no game files or passwords are in it. Then [open a bug report](../../issues/new/choose), attach the zip and tell me what happened. A screenshot or short clip helps a lot for anything visual.
-
-Online problems are very much worth reporting. Say if you were on Wi-Fi or a cable, and roughly where you are.
+Click **Report a problem** in the launcher's Settings, the sooner the better (it keeps the logs of your last five starts). It saves a zip on your Desktop with the game's logs and your PC details. Your Windows user name is removed, and no game files or passwords are in it. Then [open a bug report](../../issues/new/choose), attach the zip and tell me what happened. A screenshot or short clip helps a lot for anything visual.
 
 Want to help out? [Here's what I need tested the most.](CONTRIBUTING.md)
 
 Not worth reporting yet: other regions or versions being refused, and the Windows "unsigned program" warning. Those are known.
 
-## FAQ
+<a name="faq"></a>
+<h3><picture><img src="pictures/headings/faq.png" alt="FAQ" width="100%"></picture></h3>
 
 **Does this project utilize AI?** Yes. I am using an AI agent to assist me in my work on this. I am not technologically inept, but I am admittedly poor at writing code. I apologize if this crosses a line for you, but I really don't want to debate anyone on this topic. I ask if you do not condone AI usage, that you please close this webpage and move on.
 
@@ -133,15 +151,13 @@ Not worth reporting yet: other regions or versions being refused, and the Window
 
 **Can I use the Japanese or US version?** Not yet. Only the European release (CUSA04909, 01.00) works for now.
 
-**Does online work?** Yes, since beta 5. Start **Play online.bat**, then see [Play online](#play-online). It's a beta, so please report anything that goes wrong.
-
 **AMD or Intel graphics?** They should work, but they're barely tested. Reports are very welcome.
 
 **Will it cost anything?** No. It's free, there are no donations, and it never will be sold.
 
 **Why hasn't X been patched yet?** Unfortunately, I can only do so much at once. There is one human and one AI agent working on this. I have been doing all the playtesting and troubleshooting myself, and depending on what I'm working on, it can be quite time consuming. Please give me some patience, and I apologize for any inconvenience.
 
-## Credits
+<h3><picture><img src="pictures/headings/credits.png" alt="Credits" width="100%"></picture></h3>
 
 - [Felipe Prado](https://github.com/FelipePrado0/gow3_pc) for SpartanPort, the God of War III port this builds on
 - deadinside28 ([bloodborne_pc](https://github.com/deadinside28/bloodborne_pc)) and Supermedo ([bloodborne_pc for Windows](https://github.com/Supermedo/bloodborne_pc)), whose native ports SpartanPort comes from
@@ -149,7 +165,7 @@ Not worth reporting yet: other regions or versions being refused, and the Window
 - SutandoTsukai181, whose PS3 60 FPS patch showed the way for the 60 FPS mode
 - Open-source libraries: SDL3, FFmpeg, Dear ImGui, LibAtrac9, vgmstream, sirit, xbyak, Vulkan Memory Allocator, FSR, SMAA and others (full list in each release's source zip)
 
-## Legal
+<h3><picture><img src="pictures/headings/legal.png" alt="Legal" width="100%"></picture></h3>
 
 A free fan project. Not affiliated with or endorsed by Bandai Namco, CyberConnect2, Sony or Shueisha. JoJo's Bizarre Adventure: Eyes of Heaven, its characters and its logo belong to their owners: © Hirohiko Araki / SHUEISHA, © LUCKY LAND COMMUNICATIONS / SHUEISHA, JoJo's Animation Project, © BANDAI NAMCO Entertainment Inc. No game files are in this port or on this page.
 
