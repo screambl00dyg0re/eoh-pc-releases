@@ -2,7 +2,9 @@
 
 <img src="pictures/banner.jpg" alt="JoJo's Bizarre Adventure: Eyes of Heaven, port no oficial para PC" width="100%">
 
-# JoJo's Bizarre Adventure: Eyes of Heaven para PC
+# Heaven's Requiem
+
+### JoJo's Bizarre Adventure: Eyes of Heaven para PC
 
 **Eyes of Heaven nunca salió en PC. Ahora funciona en uno: de forma nativa, a 60 FPS y con juego online con rollback.**
 
