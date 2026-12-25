@@ -8,11 +8,11 @@
 
 **Eyes of Heaven never came to PC. Now it runs on one: natively, at 60 FPS, with rollback online play.**
 
-[![Latest beta](https://img.shields.io/github/v/release/screambl00dyg0re/eoh-pc-releases?include_prereleases&label=latest%20beta&color=c2187a&style=for-the-badge)](../../releases) [![Downloads](https://img.shields.io/github/downloads/screambl00dyg0re/eoh-pc-releases/total?color=3c237a&style=for-the-badge)](../../releases) [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-3c7ab2?style=for-the-badge)](#what-your-pc-needs) [![Free, GPL](https://img.shields.io/badge/free-GPL-378000?style=for-the-badge)](LICENSE)
+[![Latest beta](https://img.shields.io/github/v/release/screambl00dyg0re/eoh-pc-releases?include_prereleases&label=latest%20beta&labelColor=1b1134&color=d8a638&style=for-the-badge)](../../releases) [![Downloads](https://img.shields.io/github/downloads/screambl00dyg0re/eoh-pc-releases/total?label=downloads&labelColor=1b1134&color=6a2bc2&style=for-the-badge)](../../releases) [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-1d76d2?labelColor=1b1134&style=for-the-badge)](#what-your-pc-needs) [![Free, GPL](https://img.shields.io/badge/free-GPL-1f9456?labelColor=1b1134&style=for-the-badge)](LICENSE)
 
-### [Download the latest beta](../../releases)
+<a href="../../releases"><img src="pictures/download.png" alt="Download the latest beta" width="440"></a>
 
-[The files you need](#the-game-files-you-need) · [Getting started](#getting-started) · [Play online](#play-online) · [Features](#features) · [FAQ](#faq) · [Report a bug](../../issues/new/choose) · [Español](README.es.md)
+[Features](#features) · [The files you need](#the-game-files-you-need) · [Your PC](#what-your-pc-needs) · [Getting started](#getting-started) · [Play online](#play-online) · [FAQ](#faq) · [Report a bug](../../issues/new/choose) · [Español](README.es.md)
 
 </div>
 
@@ -25,7 +25,7 @@ This is a free fan project that makes the PS4 game run on Windows by itself, no 
 **Want to know what changed in the newest version?** That's all on the [Releases](../../releases) page. This page is about the port in general.
 
 > [!IMPORTANT]
-> **No game files are included.** You need your own dump of your own copy of the European PS4 game, **CUSA04909, version 01.00** (no update). The only things in here from the game are its logo and its promotional picture, which belong to their owners. Please don't ask for the game or share it here.
+> **No game files are included.** You need your own dump of your own copy of the European PS4 game, **CUSA04909, version 01.00** (no update). The only things in the download from the game are its logo, its promotional picture and one Photo Mode picture, which belong to their owners. Please don't ask for the game or share it here.
 
 <table>
   <tr>
@@ -61,11 +61,26 @@ This is a free fan project that makes the PS4 game run on Windows by itself, no 
 </table>
 </details>
 
-<h3><picture><img src="pictures/headings/online-is-here.png" alt="ONLINE MULTIPLAYER IS HERE!" width="100%"></picture></h3>
+<a name="features"></a>
+<h3><picture><img src="pictures/headings/features.png" alt="Features" width="100%"></picture></h3>
 
-Singles and Doubles, up to 4 players, with **rollback netcode** at 30 or 60 FPS. Bring your buds, or go beat up a stranger. It's a beta and it's open for testing right now, so any and all feedback is more than welcome. Please let me know how it goes for you.
+| Feature | What you get |
+|---|---|
+| **60 FPS** | With the game's timing fixed to match: fights, the match timer, voice lines, Dual Heat Attacks, cutscenes and menus play at their original pace. The original 30 is still there if you want it. |
+| **Graphics** | 720p up to 4K. NVIDIA DLSS, AMD FSR 4 and FSR 3.1, SMAA or FXAA. Up to 16x texture filtering. |
+| **Slow PCs** | Pick **Low-end PC** in the launcher: 30 FPS, 3D at 720p, and the menus and health bars stay sharp. |
+| **Online** | Rollback netcode, Singles and Doubles, friends, invites, and a relay for strict routers. |
+| **Practice mode** | Make the computer opponents stand still, guard or keep jumping, and see your damage, combos and button presses while you try things. |
+| **Keyboard and mouse** | One key for each skill, the mouse turns the camera, and the game's button pictures show your own keys. Up to 12 mouse buttons, each with an action you choose. |
+| **A menu in the game** | Made to look like it was always there. Graphics, buttons, sound, trophies and more, in ten languages. Press F1, or R3 + L2. |
+| **Your language** | The game's own English, French, Italian or Spanish. It follows Windows, or pick one in the menu. The voices are Japanese. |
+| **Photo Mode** | Stop a fight or a cutscene and fly the camera around it. |
+| **Mods** | Drop `.cpk` mods in the `mods` folder. Your game folder is never changed. |
+| **Cheats** | Gold and unlock everything. Infinite health, full heat gauge and no skill cooldowns are under Practice, for offline fights only. |
+| **Steam and Discord** | **Add to Steam** in the launcher's Settings adds the game, plus a second entry that goes straight into online play. Discord can show who you're fighting as. |
+| **Fixes** | The voice lines that cut out under emulation play properly, and two start-up freezes are gone. |
 
-**Most importantly: have fun!**
+<div align="center"><img src="pictures/menu.png" alt="The port's own menu in the game" width="75%"></div>
 
 <a name="the-game-files-you-need"></a>
 <h3><picture><img src="pictures/headings/files-you-need.png" alt="The game files you need" width="100%"></picture></h3>
@@ -76,6 +91,14 @@ This is the confusing part, so here it is up front. You need the **whole extract
 
 If something's missing, the launcher tells you which one. You don't need anything from the PS4's own system software.
 
+<a name="what-your-pc-needs"></a>
+<h3><picture><img src="pictures/headings/your-pc.png" alt="What your PC needs" width="100%"></picture></h3>
+
+- Windows 10 (1903 or newer) or Windows 11, 64-bit
+- A graphics card with Vulkan 1.3 and an up-to-date driver. NVIDIA GTX 900, AMD RX 400, Intel Arc or newer is a sensible minimum, but I can't test every card
+- A 64-bit processor with AVX (Intel 2011 or newer, AMD FX or newer)
+- A controller, or a keyboard and mouse
+
 <a name="getting-started"></a>
 <h3><picture><img src="pictures/headings/getting-started.png" alt="Getting started" width="100%"></picture></h3>
 
@@ -84,12 +107,16 @@ If something's missing, the launcher tells you which one. You don't need anythin
 3. Drop your game folder on the window. It checks everything for you.
 4. Click **Play**. That's it. The launcher already picked the best picture settings for your PC.
 
-The first start and the first fight load slower than later ones. That's normal.
+The first start takes a little longer, because it gets the graphics ready for your PC. That's normal.
 
 **Updating:** the launcher tells you when a new version is out and can install it for you. On beta 5 or older, or prefer to do it yourself? Extract the new zip over the old folder. Your saves and settings are in the `user` folder, so keep that one.
 
 <a name="play-online"></a>
 <h3><picture><img src="pictures/headings/play-online.png" alt="Play online" width="100%"></picture></h3>
+
+Singles and Doubles, up to 4 players, with **rollback netcode** at 30 or 60 FPS. Bring your buds, or go beat up a stranger. It's a beta and it's open for testing right now, so any and all feedback is more than welcome. Please let me know how it goes for you.
+
+**Most importantly: have fun!**
 
 1. Click **Online** in the launcher.
 2. In the game: **Online battle > Player Match**, then **Singles** or **Doubles**.
@@ -97,42 +124,16 @@ The first start and the first fight load slower than later ones. That's normal.
 
 - **Get everyone on the newest version.** If you can't see each other's rooms, check that first.
 - **Friends:** press **F1** (or R3 + L2 on a controller), then **Game > Friends**. To play with one, make a room and use **Invite a Friend**.
-- **30 or 60 FPS:** if one player is on 30, the whole room plays at 30, so nobody gets an edge. Don't want that? Turn on **60 FPS players only**.
+- **30 or 60 FPS:** if one player is on 30, the whole room plays at 30, so nobody gets an edge. Don't want that? Turn on **60 FPS rooms only** in the same menu.
 - **Strict router?** If you two can't connect directly, the match goes through a relay server by itself. Nothing to set up.
 
-<a name="features"></a>
-<h3><picture><img src="pictures/headings/features.png" alt="Features" width="100%"></picture></h3>
-
-| Feature | What you get |
-|---|---|
-| **60 FPS** | With the game's timing fixed to match: fights, the match timer, voice lines, Dual Heat Attacks, cutscenes and menus play at their original pace. The original 30 is still there if you want it. |
-| **Graphics** | 720p up to 4K. NVIDIA DLSS, AMD FSR 4 and FSR 3.1, SMAA or FXAA. Up to 16x texture filtering. |
-| **Slow PCs** | Pick **Low-end PC** in the launcher: 30 FPS, 3D at 720p, and the menus and health bars stay sharp. |
-| **Online** | Rollback netcode, Singles and Doubles, friends, invites, and a relay for strict routers. |
-| **A menu in the game** | Made to look like it was always there. Graphics, buttons, sound, trophies and more, in ten languages. Press F1, or R3 + L2. |
-| **Your language** | The game's own English, French, Italian or Spanish. It follows Windows, or pick one in the menu. The voices are Japanese. |
-| **Photo Mode** | Stop a fight or a cutscene and fly the camera around it. |
-| **Mods** | Drop `.cpk` mods in the `mods` folder. Your game folder is never changed. |
-| **Cheats** | Gold, unlock everything, full HH gauge and more. Fight cheats switch off online. |
-| **Steam and Discord** | **Add to Steam** in the launcher's Settings adds the game, plus a second entry that goes straight into online play. Discord can show who you're fighting as. |
-| **Fixes** | The voice lines that cut out under emulation play properly, and two start-up freezes are gone. |
-
-<div align="center"><img src="pictures/menu.png" alt="The port's own menu in the game" width="75%"></div>
-
-<a name="what-your-pc-needs"></a>
-<h3><picture><img src="pictures/headings/your-pc.png" alt="What your PC needs" width="100%"></picture></h3>
-
-- Windows 10 (1903 or newer) or Windows 11, 64-bit
-- A graphics card with Vulkan 1.3 and an up-to-date driver. NVIDIA GTX 900, AMD RX 400, Intel Arc or newer is a sensible minimum, but I can't test every card
-- A 64-bit processor with AVX (Intel 2011 or newer, AMD FX or newer)
-- A controller is best. Keyboard works too
-- Is it slow? Open **Picture** in the launcher and pick **Low-end PC**
+<p align="center"><img src="pictures/divider.png" alt="" width="100%"></p>
 
 <h3><picture><img src="pictures/headings/where-its-at.png" alt="Where it's at" width="100%"></picture></h3>
 
 This is a beta. Story Mode, Free Battle, online and the menus are playable, but it's only been tested on a few PCs so far, mostly NVIDIA. One AMD laptop crashed on start-up, so reports from AMD players help a lot.
 
-Coming up next: more online testing with real people, Xbox button icons, and smoother story cutscenes at 60 FPS. After online is solid, I want couch co-op in there.
+Coming up next: more online testing with real people and smoother story cutscenes at 60 FPS. After online is solid, I want couch co-op in there.
 
 Known issues are listed with each [release](../../releases).
 
@@ -142,8 +143,6 @@ Click **Report a problem** in the launcher's Settings, the sooner the better (it
 
 Want to help out? [Here's what I need tested the most.](CONTRIBUTING.md)
 
-Not worth reporting yet: other regions or versions being refused, and the Windows "unsigned program" warning. Those are known.
-
 <a name="faq"></a>
 <h3><picture><img src="pictures/headings/faq.png" alt="FAQ" width="100%"></picture></h3>
 
@@ -151,13 +150,13 @@ Not worth reporting yet: other regions or versions being refused, and the Window
 
 **Is this an emulator?** No. The PS4 uses the same kind of processor as a PC, so the game's own code runs directly on yours. Only the PS4's system software and graphics are replaced.
 
-**Can I use the Japanese or US version?** Not yet. Only the European release (CUSA04909, 01.00) works for now.
-
-**AMD or Intel graphics?** They should work, but they're barely tested. Reports are very welcome.
+**Can I use the Japanese or US version?** Not yet, only the European one.
 
 **Will it cost anything?** No. It's free, there are no donations, and it never will be sold.
 
 **Why hasn't X been patched yet?** Unfortunately, I can only do so much at once. There is one human and one AI agent working on this. I have been doing all the playtesting and troubleshooting myself, and depending on what I'm working on, it can be quite time consuming. Please give me some patience, and I apologize for any inconvenience.
+
+<p align="center"><img src="pictures/divider.png" alt="" width="100%"></p>
 
 <h3><picture><img src="pictures/headings/credits.png" alt="Credits" width="100%"></picture></h3>
 
