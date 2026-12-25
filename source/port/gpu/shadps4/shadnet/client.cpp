@@ -97,6 +97,7 @@ void ShadNetClient::Stop() {
         m_thread_reader.join();
     if (m_thread_writer.joinable())
         m_thread_writer.join();
+    m_channel.Close(); // spartanport: not before, the threads still used it
 }
 
 ShadNetState ShadNetClient::WaitForConnection() {
@@ -115,7 +116,12 @@ ShadNetState ShadNetClient::WaitForAuthenticated() {
         if (m_authenticated)
             return ShadNetState::Ok;
     }
-    m_sem_authenticated.acquire();
+    if (!m_sem_authenticated.try_acquire_for(std::chrono::milliseconds(SHAD_SIGNIN_TIMEOUT_MS))) {
+        LOG_ERROR(ShadNet, "Signing in: no answer from {}:{} after {} s", m_host, m_port,
+                  SHAD_SIGNIN_TIMEOUT_MS / 1000);
+        // Also when only the last step (what the server can do) got no answer: without it there are no rooms.
+        return ShadNetState::FailureServerInfo;
+    }
     return m_authenticated ? ShadNetState::Ok : m_state.load();
 }
 
@@ -179,7 +185,7 @@ void ShadNetClient::ConnectThread() {
             connected = true;
             break;
         }
-        if (m_state == ShadNetState::FailureProtocol)
+        if (m_state == ShadNetState::FailureProtocol || m_state == ShadNetState::FailureServerKey)
             break;
         if (m_terminate || attempt == SHAD_CONNECT_MAX_ATTEMPTS)
             break;
@@ -301,107 +307,23 @@ void ShadNetClient::WriterThread() {
 
 bool ShadNetClient::DoConnect() {
     m_state = ShadNetState::Ok; // reset; this attempt sets a failure code only on error
-    struct addrinfo hints{}, *res_list = nullptr;
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-
-    if (::getaddrinfo(m_host.c_str(), std::to_string(m_port).c_str(), &hints, &res_list) != 0 ||
-        !res_list) {
-        LOG_ERROR(ShadNet, "DNS resolution failed for '{}'", m_host);
-        m_state = ShadNetState::FailureResolve;
+    const auto deadline = SpartanNet::Channel::Clock::now() + std::chrono::milliseconds(SHAD_CONNECT_TIMEOUT_MS);
+    using Result = SpartanNet::Channel::Result;
+    if (const Result result = m_channel.Connect(m_host, m_port, deadline); result != Result::Ok) {
+        LOG_ERROR(ShadNet, "connecting to {}:{} timed out or failed", m_host, m_port);
+        m_state = result == Result::NoAddress  ? ShadNetState::FailureResolve
+                  : result == Result::WrongKey ? ShadNetState::FailureServerKey
+                                               : ShadNetState::FailureConnect;
         return false;
     }
+    m_addr_local.store(m_channel.LocalAddress());
+    m_addr_server.store(m_channel.PeerAddress());
+    LOG_INFO(ShadNet, "{} connection to {}:{}", m_channel.Encrypted() ? "Encrypted" : "Plain", m_host, m_port);
 
-    m_sock = ::socket(res_list->ai_family, SOCK_STREAM, IPPROTO_TCP);
-    if (m_sock == SHAD_INVALID_SOCK) {
-        ::freeaddrinfo(res_list);
-        m_state = ShadNetState::FailureConnect;
-        return false;
-    }
-
-    // Use non-blocking connect + select() so we time out instead of hanging
-    // for the OS default TCP timeout (75 s on Linux, >20 s on Windows).
-#ifdef _WIN32
-    {
-        u_long nb = 1;
-        ::ioctlsocket(m_sock, FIONBIO, &nb);
-    }
-#else
-    {
-        int fl = ::fcntl(m_sock, F_GETFL, 0);
-        ::fcntl(m_sock, F_SETFL, fl | O_NONBLOCK);
-    }
-#endif
-
-    const int cr = ::connect(m_sock, res_list->ai_addr, static_cast<int>(res_list->ai_addrlen));
-    ::freeaddrinfo(res_list);
-
-    bool connected = false;
-#ifdef _WIN32
-    const bool in_progress = (cr < 0 && WSAGetLastError() == WSAEWOULDBLOCK);
-#else
-    const bool in_progress = (cr < 0 && errno == EINPROGRESS);
-#endif
-    if (cr == 0 || in_progress) {
-        fd_set wfds;
-        FD_ZERO(&wfds);
-        FD_SET(m_sock, &wfds);
-        struct timeval tv{static_cast<long>(SHAD_CONNECT_TIMEOUT_MS / 1000),
-                          static_cast<long>((SHAD_CONNECT_TIMEOUT_MS % 1000) * 1000)};
-        if (::select(static_cast<int>(m_sock) + 1, nullptr, &wfds, nullptr, &tv) > 0) {
-            int err = 0;
-            socklen_t len = sizeof(err);
-            ::getsockopt(m_sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
-            connected = (err == 0);
-        }
-    }
-    if (!connected) {
-        LOG_ERROR(ShadNet, "connect() timed out or failed for {}:{}", m_host, m_port);
-        SHAD_CLOSE(m_sock);
-        m_sock = SHAD_INVALID_SOCK;
-        m_state = ShadNetState::FailureConnect;
-        return false;
-    }
-
-    // Restore blocking mode for RecvN / SendAll
-#ifdef _WIN32
-    {
-        u_long nb = 0;
-        ::ioctlsocket(m_sock, FIONBIO, &nb);
-    }
-#else
-    {
-        int fl = ::fcntl(m_sock, F_GETFL, 0);
-        ::fcntl(m_sock, F_SETFL, fl & ~O_NONBLOCK);
-    }
-#endif
-
-    struct sockaddr_in local{};
-    socklen_t alen = sizeof(local);
-    if (::getsockname(m_sock, reinterpret_cast<struct sockaddr*>(&local), &alen) == 0)
-        m_addr_local.store(local.sin_addr.s_addr);
-
-    struct sockaddr_in peer{};
-    socklen_t plen = sizeof(peer);
-    if (::getpeername(m_sock, reinterpret_cast<struct sockaddr*>(&peer), &plen) == 0)
-        m_addr_server.store(peer.sin_addr.s_addr);
-
-    LOG_INFO(ShadNet, "TCP connected to {}:{}", m_host, m_port);
-
-    // Apply receive timeout for the ServerInfo handshake.
-    // Cleared after success so ReaderThread's RecvN blocks indefinitely as intended.
-#ifdef _WIN32
-    DWORD so_rcv = static_cast<DWORD>(SHAD_CONNECT_TIMEOUT_MS);
-#else
-    struct timeval so_rcv{static_cast<long>(SHAD_CONNECT_TIMEOUT_MS / 1000),
-                          static_cast<long>((SHAD_CONNECT_TIMEOUT_MS % 1000) * 1000)};
-#endif
-    ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&so_rcv),
-                 sizeof(so_rcv));
-
+    const auto info_deadline = SpartanNet::Channel::Clock::now() + std::chrono::milliseconds(SHAD_CONNECT_TIMEOUT_MS);
     // ServerInfo handshake
     u8 hdr[SHAD_HEADER_SIZE];
-    if (!RecvN(hdr, SHAD_HEADER_SIZE)) {
+    if (!m_channel.Receive(hdr, SHAD_HEADER_SIZE, info_deadline)) {
         LOG_ERROR(ShadNet, "Timeout reading ServerInfo header");
         DoDisconnect();
         m_state = ShadNetState::FailureServerInfo;
@@ -414,9 +336,15 @@ bool ShadNetClient::DoConnect() {
         return false;
     }
     const u32 total_sz = GetLE32(hdr + 3);
-    const u32 payload_sz = (total_sz > SHAD_HEADER_SIZE) ? total_sz - SHAD_HEADER_SIZE : 0;
+    if (total_sz < SHAD_HEADER_SIZE || total_sz > SHAD_MAX_PACKET_SIZE) { // spartanport: as in server_probe.cpp
+        LOG_ERROR(ShadNet, "ServerInfo of a wrong size ({})", total_sz);
+        DoDisconnect();
+        m_state = ShadNetState::FailureServerInfo;
+        return false;
+    }
+    const u32 payload_sz = total_sz - SHAD_HEADER_SIZE;
     std::vector<u8> si_payload(payload_sz);
-    if (payload_sz > 0 && !RecvN(si_payload.data(), payload_sz)) {
+    if (payload_sz > 0 && !m_channel.Receive(si_payload.data(), payload_sz, info_deadline)) {
         LOG_ERROR(ShadNet, "Timeout reading ServerInfo payload");
         DoDisconnect();
         m_state = ShadNetState::FailureServerInfo;
@@ -435,59 +363,24 @@ bool ShadNetClient::DoConnect() {
     }
     LOG_INFO(ShadNet, "ServerInfo OK (protocol v{})", SHAD_PROTOCOL_VERSION);
 
-    // Clear the receive timeout ReaderThread handles the socket from here.
-#ifdef _WIN32
-    DWORD no_timeout = 0;
-#else
-    struct timeval no_timeout{0, 0};
-#endif
-    ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&no_timeout),
-                 sizeof(no_timeout));
-
     m_connected = true;
     return true;
 }
 
+// spartanport: only ends the connection; Stop() frees it when the threads are done with it.
 void ShadNetClient::DoDisconnect() {
-    if (m_sock != SHAD_INVALID_SOCK) {
-#ifdef _WIN32
-        ::shutdown(m_sock, SD_BOTH);
-#else
-        ::shutdown(m_sock, SHUT_RDWR);
-#endif
-        SHAD_CLOSE(m_sock);
-        m_sock = SHAD_INVALID_SOCK;
-    }
+    m_channel.Interrupt();
 }
 
 bool ShadNetClient::RecvN(u8* buf, u32 n) {
-    u32 received = 0;
-    while (received < n) {
-        if (m_terminate)
-            return false;
-        const int r = static_cast<int>(::recv(m_sock, reinterpret_cast<char*>(buf + received),
-                                              static_cast<int>(n - received), 0));
-        if (r <= 0)
-            return false;
-        received += static_cast<u32>(r);
-    }
-    return true;
+    return m_channel.Receive(buf, n);
 }
 
 bool ShadNetClient::SendAll(const std::vector<u8>& data) {
-    std::lock_guard lock(m_mutex_send_direct);
-    int sent = 0;
-    const int total = static_cast<int>(data.size());
-    while (sent < total) {
-        const int r = static_cast<int>(
-            ::send(m_sock, reinterpret_cast<const char*>(data.data() + sent), total - sent, 0));
-        if (r < 0) {
-            LOG_ERROR(ShadNet, "send() failed");
-            return false;
-        }
-        sent += r;
-    }
-    return true;
+    if (m_channel.Send(data.data(), data.size()))
+        return true;
+    LOG_ERROR(ShadNet, "send() failed");
+    return false;
 }
 
 std::vector<u8> ShadNetClient::BuildPacket(CommandType cmd, u64 id,
@@ -700,6 +593,9 @@ void ShadNetClient::HandleLoginReply(const std::vector<u8>& payload) {
     if (payload.empty()) {
         res.error = ErrorType::Malformed;
         LOG_ERROR(ShadNet, "Empty Login reply");
+        m_state = ShadNetState::FailureProtocol; // spartanport: as for a reply that can't be read
+        m_sem_authenticated.release();
+        DoDisconnect();
     } else {
         res.error = static_cast<ErrorType>(payload[0]);
 

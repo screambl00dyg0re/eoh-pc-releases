@@ -56,7 +56,7 @@ static const char *when(int day, const char *at) {
 static void picture(const char *size, const char *smoothing) { snprintf(v.picture, sizeof v.picture, "%s%s", size, Tr(smoothing)); }
 static void home(void) {
     memset(&v, 0, sizeof v);
-    FILL(version, "beta %s", "6");
+    FILL(version, "beta %s", "7");
     v.up_to_date = 1;
     SET(files, "Ready (Europe, 1.00)");
     picture("60 FPS, 1440p", " with DLSS");
@@ -67,7 +67,7 @@ static void home(void) {
     SET(played, "Yesterday");
     FILL(played_time, "%u hours in all", 14u);
     FILL(trophy_next, "Next: %s", Tr("Complete Chapter 3 of Story Mode."));
-    SET(news, "Photo Mode, in the game's own menu.");
+    SET(news, "Practice mode");
     v.trophies = 9, v.trophy_total = 46;
     FILL(saves_line, "%d backups, the newest from %s", 4, when(-1, "8:35 AM"));
     v.save_count = 4, v.save_now = 0, v.save_pick = 1;
@@ -108,7 +108,16 @@ int wmain(int argc, wchar_t **argv) {
 
     home();
     draw(L"1-home");
-    FILL(update, "beta %s", "7");
+    v.tab = 1;
+    draw(L"1-home-online");
+    v.name[0] = 0;
+    draw(L"1-home-online-no-name");
+    home();
+    static const wchar_t *const tabs[] = {L"1-home-dio", L"1-home-dio-online", L"1-home-dio-settings", L"1-home-dio-mods", L"1-home-dio-quit"};
+    v.theme = 1;
+    for (v.tab = 0; v.tab < 5; ++v.tab) draw(tabs[v.tab]);
+    home();
+    FILL(update, "beta %s", "8");
     SET(name, "WWWWWWWWWWWWWWWW"); /* the widest name */
     SET(files, "Ready (changed copy)");
     picture("60 FPS, 1440p", ", no smoothing");
@@ -253,7 +262,7 @@ int wmain(int argc, wchar_t **argv) {
     draw(L"30-shadps4-first");
 
     home();
-    FILL(update, "beta %s", "7");
+    FILL(update, "beta %s", "8");
     char title[96];
     snprintf(title, sizeof title, Tr("%s is out"), v.update);
     if (*title >= 'a' && *title <= 'z') *title -= 'a' - 'A';

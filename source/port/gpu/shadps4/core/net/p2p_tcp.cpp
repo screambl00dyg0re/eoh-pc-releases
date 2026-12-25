@@ -168,6 +168,12 @@ std::optional<std::vector<u8>> BuildResetFor(const PseudoHeader& pseudo, const T
                            std::nullopt, {});
 }
 
+// spartanport: a largest segment of 0 would mean nothing is ever sent (and no time-out runs).
+static u16 SendMss(const TcpSegment& syn, const TcpConfig& config) {
+    constexpr u16 kSmallest = 64;
+    return std::min(std::max(syn.mss.value_or(536), kSmallest), config.mss);
+}
+
 TcpConnection::TcpConnection(const TcpConfig& config, const PseudoHeader& pseudo, u16 local_port,
                              u16 remote_port, u32 iss, Emit emit)
     : config_(config), pseudo_(pseudo), local_port_(local_port), remote_port_(remote_port),
@@ -292,6 +298,7 @@ void TcpConnection::TrySend(Clock::time_point now) {
             } else if (available > 0 && snd_wnd_ == 0 && snd_max_ == snd_una_ &&
                        !persist_deadline_) {
                 persist_interval_ = rto_;
+                persist_probes_ = 0;
                 persist_deadline_ = now + persist_interval_;
             }
             return;
@@ -316,7 +323,10 @@ void TcpConnection::RetransmitFirst() {
     rtt_active_ = false;
     const u32 offset = snd_una_ - buf_seq_;
     if (offset < send_buf_.size()) {
-        const u32 len = std::min<u32>(static_cast<u32>(send_buf_.size()) - offset, snd_mss_);
+        // spartanport: only bytes that were sent before. New ones would not be in snd_max_: the peer
+        // confirms them, ProcessAck refuses that as "acks unsent data" and the connection dies.
+        const u32 len = std::min({static_cast<u32>(send_buf_.size()) - offset,
+                                  static_cast<u32>(snd_mss_), snd_max_ - snd_una_});
         SendData(snd_una_, len);
     } else if (FinSent()) {
         EmitSegment(FinSeq(), Fin | Ack, {});
@@ -336,7 +346,7 @@ void TcpConnection::Connect(Clock::time_point now) {
 void TcpConnection::AcceptSyn(const TcpSegment& syn, Clock::time_point now) {
     irs_ = syn.seq;
     rcv_nxt_ = irs_ + 1;
-    snd_mss_ = std::min<u16>(syn.mss.value_or(536), config_.mss);
+    snd_mss_ = SendMss(syn, config_);
     cwnd_ = std::min<u32>(4u * snd_mss_, std::max<u32>(2u * snd_mss_, 4380));
     snd_wnd_ = syn.window;
     snd_wl1_ = syn.seq;
@@ -369,7 +379,7 @@ void TcpConnection::HandleSynSent(const TcpSegment& seg, Clock::time_point now) 
     }
     irs_ = seg.seq;
     rcv_nxt_ = irs_ + 1;
-    snd_mss_ = std::min<u16>(seg.mss.value_or(536), config_.mss);
+    snd_mss_ = SendMss(seg, config_);
     cwnd_ = std::min<u32>(4u * snd_mss_, std::max<u32>(2u * snd_mss_, 4380));
     snd_wnd_ = seg.window;
     snd_wl1_ = seg.seq;
@@ -504,11 +514,17 @@ bool TcpConnection::ProcessAck(const TcpSegment& seg, Clock::time_point now) {
             persist_deadline_.reset();
         }
     }
+    if (snd_wnd_ == 0 && !closed_) {
+        retries_ = 0; // spartanport: the peer is there, it only does not read right now
+    }
 
     if (FinAcked()) {
         switch (state_) {
         case TcpState::FinWait1:
             state_ = TcpState::FinWait2;
+            if (closed_) {
+                time_wait_deadline_ = now + config_.fin_wait2; // spartanport: the peer may never close
+            }
             break;
         case TcpState::Closing:
             EnterTimeWait(now);
@@ -609,7 +625,9 @@ void TcpConnection::ProcessData(const TcpSegment& seg, Clock::time_point now) {
     bool ack_now = false;
     if (!data.empty()) {
         if (seq == rcv_nxt_) {
-            recv_buf_.insert(recv_buf_.end(), data.begin(), data.end());
+            if (!closed_) { // spartanport: confirmed but not kept once nobody can read it
+                recv_buf_.insert(recv_buf_.end(), data.begin(), data.end());
+            }
             rcv_nxt_ += static_cast<u32>(data.size());
             rcv_offset_ += data.size();
             if (!out_of_order_.empty()) {
@@ -669,7 +687,9 @@ void TcpConnection::PullOutOfOrder() {
         const u64 end = it->first + it->second.size();
         if (end > rcv_offset_) {
             const auto skip = static_cast<std::ptrdiff_t>(rcv_offset_ - it->first);
-            recv_buf_.insert(recv_buf_.end(), it->second.begin() + skip, it->second.end());
+            if (!closed_) {
+                recv_buf_.insert(recv_buf_.end(), it->second.begin() + skip, it->second.end());
+            }
             const u32 added = static_cast<u32>(end - rcv_offset_);
             rcv_nxt_ += added;
             rcv_offset_ += added;
@@ -704,6 +724,11 @@ void TcpConnection::OnTimer(Clock::time_point now) {
         OnRetransmitTimeout(now);
     }
     if (persist_deadline_ && now >= *persist_deadline_) {
+        if (closed_ && ++persist_probes_ > config_.data_retries) {
+            EmitReset(snd_max_); // spartanport: closed here and the peer never makes room: give up
+            Terminate(Error::TimedOut);
+            return;
+        }
         EmitSegment(snd_una_ - 1, Ack, {});
         persist_interval_ = std::min<Clock::duration>(persist_interval_ * 2, config_.max_rto);
         persist_deadline_ = now + persist_interval_;
@@ -734,7 +759,13 @@ void TcpConnection::OnRetransmitTimeout(Clock::time_point now) {
         in_recovery_ = false;
         dupacks_ = 0;
         snd_nxt_ = snd_una_;
-        TrySend(now);
+        if (snd_wnd_ == 0 && !send_buf_.empty()) {
+            // spartanport: no room at the peer, so TrySend would send nothing at all. Ask instead: its
+            // answer brings the window, in case the message that opened it was lost.
+            EmitSegment(snd_una_ - 1, Ack, {});
+        } else {
+            TrySend(now);
+        }
     }
     retransmit_deadline_ = now + rto_;
 }
@@ -867,6 +898,11 @@ void TcpConnection::Close(Clock::time_point now) {
     if (state_ == TcpState::SynSent || (Synchronized() && !recv_buf_.empty())) {
         Abort(); // BSD resets on close with unread data
         return;
+    }
+    closed_ = true;
+    persist_probes_ = 0;
+    if (state_ == TcpState::FinWait2) {
+        time_wait_deadline_ = now + config_.fin_wait2;
     }
     Shutdown(now);
 }

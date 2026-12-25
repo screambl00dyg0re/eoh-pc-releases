@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 #include <httplib.h>
+#include "spartanport_channel_http.h"
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -115,6 +116,7 @@ NpHandler::ProfileCard NpHandler::FetchProfileCard(s32 user_id, const std::strin
         return card;
     }
     httplib::Client api(base_url);
+    SpartanNet::CheckServerKey(api, base_url);
     api.set_connection_timeout(5);
     api.set_read_timeout(10);
     const std::string path =
@@ -155,6 +157,7 @@ bool NpHandler::SendGriefReport(s32 user_id, const std::string& account_id,
         return false;
     }
     httplib::Client api(base_url);
+    SpartanNet::CheckServerKey(api, base_url);
     api.set_connection_timeout(5);
     api.set_read_timeout(10);
     const std::string body = json{{"items", items}}.dump();

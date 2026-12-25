@@ -13,6 +13,7 @@
 #endif
 #include "spartanport_ui_language.h"
 #include "spartanport_graphics.h"
+#include "spartanport_mouse_buttons.h"
 #include "spartanport_settings.h"
 #include "../gpu/spartanportgpu.h"
 #include "../src/graphics_hook.h"
@@ -55,6 +56,32 @@ static std::string CaptureLog(Fn fn) {
     const std::string text = Read(file);
     std::remove(file);
     return text;
+}
+
+// mouse_buttons: the list of extra mouse buttons, and what the game gets of it.
+static void TestMouseButtons(const char* path) {
+    using namespace MouseButtons;
+    Slots slots;
+    slots[0] = {"Mouse Back", "ex_1"}, slots[2] = {"Keypad >", "l1"}, slots[4] = {"-", ""}, slots[11] = {"", "r1"};
+    assert(Parse(Write(slots)) == slots && KeyMap(slots) == "+ex_1=Mouse Back,+l1=Keypad >");
+    assert(Parse("") == Slots{} && KeyMap({}).empty() && !Write({}).empty() && Parse("a,b>,>c")[1].source == "b");
+    SetEnvironment("SPARTAN_MOUSE_BUTTONS", "");
+    auto& v = SpartanSettings::Get();
+    v.key_layout = 1;
+    SpartanSettings::SetButtonMaps({});
+    const std::string usual = SpartanSettings::WholeKeyMap();
+    assert(usual.find(",+ex_1=Mouse Back,") != std::string::npos && usual.ends_with("+lock_on=Equals"));
+    v.key_layout = 0; // classic has no list of its own
+    assert(SpartanSettings::WholeKeyMap().empty());
+    SpartanSettings::SetButtonMaps({"", "l1=5", Write(slots)});
+    assert(SpartanSettings::WholeKeyMap() == "l1=5,+ex_1=Mouse Back,+l1=Keypad >");
+    SpartanSettings::Save();
+    assert(Read(path).find("mouse_buttons=Mouse Back>ex_1,>,Keypad >>l1,") != std::string::npos);
+    SpartanSettings::SetButtonMaps({});
+    SpartanSettings::Load();
+    assert(Parse(SpartanSettings::MouseButtonsText()) == slots && v.key_layout == 0);
+    SpartanSettings::SetButtonMaps({});
+    v.key_layout = 1;
 }
 
 // F2 (docs/specs/2026-10-29-high-fps-f2-qte.md): the QTE cap of the engine rate.
@@ -963,6 +990,7 @@ int main() {
     TestEngineFpsCap(path);
     TestEohAntiAliasing(path);
     TestEohGameLanguage(path);
+    TestMouseButtons(path);
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

@@ -48,7 +48,9 @@ static unsigned char *read_file(const char *path, size_t *size) {
         used += n;
         if (n == 0) break;
     }
+    const int broken = ferror(f);
     fclose(f);
+    if (broken) { free(data); fail("cannot read all of %s (disk read error)", path); return NULL; }
     *size = used;
     return data;
 }
@@ -77,6 +79,7 @@ static int parse_self(const char *name, const unsigned char *data, size_t size, 
     const uint64_t phoff = rd64(h + 32);
     const unsigned phentsize = rd16(h + 54), phnum = rd16(h + 56);
     if (phentsize != 56 || !(phnum > 0 && phnum < 256)) return fail("%s: unsupported program headers", name);
+    if (!inside(phoff, phnum * 56, LIMIT) || !inside(base + phoff, phnum * 56, size)) return fail("%s: out of bounds", name);
     out->entry = rd64(h + 24);
     out->nph = (int)phnum;
     uint64_t header_end = phoff + phnum * 56, end = header_end;
@@ -86,6 +89,7 @@ static int parse_self(const char *name, const unsigned char *data, size_t size, 
         Ph *q = &out->ph[i];
         q->type = rd32(p); q->flags = rd32(p + 4); q->offset = rd64(p + 8); q->vaddr = rd64(p + 16);
         q->paddr = rd64(p + 24); q->filesz = rd64(p + 32); q->memsz = rd64(p + 40); q->align = rd64(p + 48);
+        if (!inside(q->offset, q->filesz, LIMIT)) return fail("%s: probe image exceeds 512 MiB limit", name);
         if (q->offset + q->filesz > end) end = q->offset + q->filesz;
     }
     if (end > LIMIT) return fail("%s: probe image exceeds 512 MiB limit", name);
@@ -188,9 +192,10 @@ static int repair_dlc_loader(Elf *e) {
     if (names_dlcldr(e, &at)) return fail("eboot.bin still names dlcldr after the repair (at 0x%llx)", (unsigned long long)at);
     return 1;
 }
-static void elf_fingerprint(const Elf *e, char out[65]) {
+static int elf_fingerprint(const Elf *e, char out[65]) {
     uint8_t digest[32];
     struct AVSHA *sha = av_sha_alloc();
+    if (!sha) return fail("out of memory");
     av_sha_init(sha, 256);
     for (uint64_t at = 0; at < e->elf_size;) {
         const uint64_t chunk = e->elf_size - at > (1u << 30) ? (1u << 30) : e->elf_size - at;
@@ -200,6 +205,7 @@ static void elf_fingerprint(const Elf *e, char out[65]) {
     av_sha_final(sha, digest);
     av_free(sha);
     for (int i = 0; i < 32; ++i) snprintf(out + i * 2, 3, "%02x", digest[i]);
+    return 1;
 }
 /* A string value of param.sfo, printable ASCII only (empty when absent). */
 static void sfo_string(const unsigned char *data, size_t size, const char *wanted, char *out, size_t out_size) {
@@ -373,10 +379,11 @@ static int load_module(const char *path, const char *file, Module *m) {
 }
 
 /* ---- NIDs (prepare.py nid) ---- */
-static void nid_of(const char *name, char *out) {
+static int nid_of(const char *name, char *out) {
     static const unsigned char salt[16] = {0x51,0x8d,0x64,0xa6,0x35,0xde,0xd8,0xc1,0xe6,0xb0,0x39,0xb1,0xc3,0xe5,0x52,0x30};
     struct AVSHA *sha = av_sha_alloc();
     unsigned char digest[20], reversed[8];
+    if (!sha) return fail("out of memory");
     av_sha_init(sha, 160);
     av_sha_update(sha, (const uint8_t *)name, strlen(name));
     av_sha_update(sha, salt, sizeof salt);
@@ -385,9 +392,10 @@ static void nid_of(const char *name, char *out) {
     for (int i = 0; i < 8; ++i) reversed[i] = digest[7 - i];
     av_base64_encode(out, 16, reversed, 8);
     for (char *p = out; *p; ++p) { if (*p == '=') { *p = 0; break; } if (*p == '/') *p = '-'; }
+    return 1;
 }
 static int mapped_in(const Ph *const *loads, int n, uint64_t address, uint64_t length) {
-    for (int i = 0; i < n; ++i) if (loads[i]->vaddr <= address && address + length <= loads[i]->vaddr + loads[i]->memsz) return 1;
+    for (int i = 0; i < n; ++i) if (loads[i]->vaddr <= address && inside(address - loads[i]->vaddr, length, loads[i]->memsz)) return 1;
     return 0;
 }
 static int collect_loads(const Elf *e, const Ph **loads) {
@@ -395,10 +403,20 @@ static int collect_loads(const Elf *e, const Ph **loads) {
     for (int i = 0; i < e->nph; ++i) if (e->ph[i].type == 1 || e->ph[i].type == 0x61000010) loads[n++] = &e->ph[i];
     return n;
 }
+/* The end of the highest load segment; 0 with a failure set when one doesn't fit in LIMIT (this also
+ * keeps vaddr + memsz from wrapping round in a damaged file). */
+static int image_size(const char *file, const Ph *const *loads, int n, uint64_t *size) {
+    *size = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!inside(loads[i]->vaddr, loads[i]->memsz, LIMIT)) return fail("%s: invalid memory image", file);
+        if (loads[i]->vaddr + loads[i]->memsz > *size) *size = loads[i]->vaddr + loads[i]->memsz;
+    }
+    return 1;
+}
 /* libc's _init_env is exactly RET (prepare.py inspect_libc): the boot flag. */
 static int libc_init_env_is_ret(const Module *libc, int *is_ret) {
     char want[16];
-    nid_of("_init_env", want);
+    TRY(nid_of("_init_env", want));
     *is_ret = 0;
     for (size_t i = 0; i < libc->nsymbols; ++i) {
         const Symbol *s = &libc->symbols[i];
@@ -420,6 +438,7 @@ static int libc_init_env_is_ret(const Module *libc, int *is_ret) {
 /* ---- Output buffer ---- */
 typedef struct { unsigned char *data; size_t size, capacity; } Buffer;
 static int put(Buffer *b, const void *data, size_t size) {
+    if (!size) return 1;                       /* memcpy may not be given NULL, even for 0 bytes */
     if (b->size + size > b->capacity) {
         size_t capacity = b->capacity ? b->capacity : 1 << 20;
         while (capacity < b->size + size) capacity *= 2;
@@ -523,9 +542,9 @@ static int link_game(const char *game, const char *out_dir, int quiet) {
     /* prepare.py: the eboot's memory image, its relocations and imports. */
     const Ph *loads[256];
     const int nloads = collect_loads(&m->e, loads);
-    uint64_t size = 0;
-    for (int i = 0; i < nloads; ++i) if (loads[i]->vaddr + loads[i]->memsz > size) size = loads[i]->vaddr + loads[i]->memsz;
-    if (size > LIMIT || !mapped_in(loads, nloads, m->e.entry, 1)) { fail("eboot.bin: invalid memory image"); goto done; }
+    uint64_t size;
+    if (!image_size("eboot.bin", loads, nloads, &size)) goto done;
+    if (!mapped_in(loads, nloads, m->e.entry, 1)) { fail("eboot.bin: invalid memory image"); goto done; }
     if (!grow_image(&l, size)) goto done;
     for (int i = 0; i < nloads; ++i) {
         const Ph *p = loads[i];
@@ -591,9 +610,8 @@ static int link_game(const char *game, const char *out_dir, int quiet) {
         if (!load_module(path, name, &mod)) goto done;
         const Ph *ml[256];
         const int nml = collect_loads(&mod.e, ml);
-        uint64_t modsize = 0;
-        for (int i = 0; i < nml; ++i) if (ml[i]->vaddr + ml[i]->memsz > modsize) modsize = ml[i]->vaddr + ml[i]->memsz;
-        int good = base + modsize <= LIMIT || fail("linked image exceeds probe limit");
+        uint64_t modsize;
+        int good = image_size(name, ml, nml, &modsize) && (base + modsize <= LIMIT || fail("linked image exceeds probe limit"));
         good = good && grow_image(&l, base + modsize);
         for (int i = 0; good && i < nml; ++i) {
             const Ph *p = ml[i];
@@ -683,7 +701,7 @@ static int link_game(const char *game, const char *out_dir, int quiet) {
     uint64_t tls_values[4] = {0, 0, 0, 0};
     if (main_tls) {
         tls_values[0] = main_tls->vaddr; tls_values[1] = main_tls->filesz; tls_values[2] = main_tls->memsz; tls_values[3] = main_tls->align;
-        if (main_tls->filesz > main_tls->memsz || main_tls->memsz > 1024 * 1024 || main_tls->vaddr + main_tls->filesz > eboot_size) {
+        if (main_tls->filesz > main_tls->memsz || main_tls->memsz > 1024 * 1024 || !inside(main_tls->vaddr, main_tls->filesz, eboot_size)) {
             free(bindings.data); fail("unsupported eboot TLS layout"); goto done;
         }
     }
@@ -820,8 +838,13 @@ int check_game(const char *game) {
         return 1;
     }
     char fingerprint[65];
-    elf_fingerprint(&m.e, fingerprint);
+    const int printed = elf_fingerprint(&m.e, fingerprint);
     free_module(&m);
+    if (!printed) {
+        puts("result: error");
+        printf("message: The game's program file (eboot.bin) cannot be used: %s.\n", failure);
+        return 1;
+    }
     printf("dlc-loader-patch: %s\nfingerprint: %s\n", dlc_repaired ? "found, undone in memory" : "none", fingerprint);
     if (strcmp(fingerprint, EOH_FINGERPRINT)) {
         puts("result: warning");

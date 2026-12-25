@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include "runtime.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -21,6 +22,40 @@ static void write_some(void) {
 }
 static void take(unsigned slot) { memcpy(copies[slot],heap,HEAP); memcpy(copies[slot]+HEAP,globals,GLOBALS); }
 static int equal(unsigned slot) { return !memcmp(copies[slot],heap,HEAP) && !memcmp(copies[slot]+HEAP,globals,GLOBALS); }
+
+/* Another thread that counts on its own page all the time, also in the middle of a rewind (as the screen refresh does). */
+static int counting, resting, counter_quit;   /* counting: wanted; resting: it has stopped */
+static void *counter(void *page) {
+    while (!__atomic_load_n(&counter_quit,__ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&counting,__ATOMIC_ACQUIRE)) { __atomic_store_n(&resting,0,__ATOMIC_RELEASE); __atomic_fetch_add((uint32_t *)page,1,__ATOMIC_RELAXED); }
+        else __atomic_store_n(&resting,1,__ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static int other_thread(void) {              /* times a later rewind did not bring back what the save had seen */
+    uint32_t *page=(uint32_t *)(void *)(heap+7*4096);
+    pthread_t thread; int wrong=0;
+    assert(!pthread_create(&thread,NULL,counter,page));
+    for (int i=0;i<300;++i) {
+        assert(runtime_undo_save()>=0);
+        write_some();
+        __atomic_store_n(&counting,1,__ATOMIC_RELEASE);
+        const uint32_t from=__atomic_load_n(page,__ATOMIC_RELAXED);
+        while (__atomic_load_n(page,__ATOMIC_RELAXED)==from) {}
+        assert(runtime_undo_rewind(0)>=0);
+        __atomic_store_n(&counting,0,__ATOMIC_RELEASE);
+        while (!__atomic_load_n(&resting,__ATOMIC_ACQUIRE)) {}
+        const uint32_t saved=*page;
+        assert(runtime_undo_save()>=0);
+        *page=saved+1000;
+        assert(runtime_undo_rewind(0)>=0);
+        wrong+=*page!=saved;
+        *page=saved;
+    }
+    __atomic_store_n(&counter_quit,1,__ATOMIC_RELEASE);
+    pthread_join(thread,NULL);
+    return wrong;
+}
 
 int main(void) {
 #ifdef _WIN32
@@ -56,13 +91,18 @@ int main(void) {
     }
     assert(runtime_undo_rewind(UNDO_SAVES+1)==-1);  /* further than the logs reach */
 
-    /* A page that changed while the game stood still is another thread's: never put back. */
+    /* Looking at what changed must not lose it: the page still goes back, and a save still finds it. */
     assert(runtime_undo_save()>=0);
+    const unsigned char before=heap[5*4096];
     heap[5*4096]^=1;
-    assert(runtime_undo_ignore_changes()==1);
-    heap[5*4096]^=2; heap[6*4096]^=2;
-    const unsigned char theirs=heap[5*4096], ours=heap[6*4096];
-    assert(runtime_undo_rewind(0)==1 && heap[5*4096]==theirs && heap[6*4096]==(unsigned char)(ours^2));
+    assert(runtime_undo_changed()==1 && runtime_undo_changed()==1);
+    assert(runtime_undo_rewind(0)==1 && heap[5*4096]==before && runtime_undo_changed()==0);
+    heap[5*4096]^=1;
+    assert(runtime_undo_changed()==1 && runtime_undo_save()==1);
+    assert(runtime_undo_rewind(1)==1 && heap[5*4096]==before);
+
+    const int wrong=other_thread();
+    if (wrong) { printf("FAIL: %d of 300 pages another thread wrote during a rewind came back old\n",wrong); return 1; }
 
     /* A second fight: what changed in between is picked up, other memory joins. */
     write_some();

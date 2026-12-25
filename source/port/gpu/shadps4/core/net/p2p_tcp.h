@@ -77,6 +77,7 @@ struct TcpConfig {
     std::chrono::milliseconds max_rto{60000};
     std::chrono::milliseconds delayed_ack{40};
     std::chrono::milliseconds time_wait{2000}; // TODO: FreeBSD 2MSL is 60 s
+    std::chrono::milliseconds fin_wait2{60000}; // spartanport: after Close, as FreeBSD's finwait2_timeout
     int syn_retries = 6;
     int data_retries = 12;
 };
@@ -196,6 +197,7 @@ private:
     u16 snd_mss_ = 536;
     std::deque<u8> send_buf_;
     bool fin_queued_ = false;
+    bool closed_ = false; // spartanport: Close was called, nobody reads any more
 
     u32 cwnd_ = 0;
     u32 ssthresh_ = 0x7fffffff;
@@ -211,6 +213,7 @@ private:
     Clock::time_point rtt_start_{};
     int retries_ = 0;
     Clock::duration persist_interval_{};
+    int persist_probes_ = 0; // spartanport
 
     std::optional<Clock::time_point> retransmit_deadline_;
     std::optional<Clock::time_point> persist_deadline_;

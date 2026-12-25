@@ -14,7 +14,7 @@ public static class WinShot {
 }
 "@
 [WinShot]::SetProcessDPIAware() | Out-Null
-$p = @(Get-Process spartanport-probe -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Sort-Object StartTime)
+$p = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Sort-Object StartTime)
 if ($p.Count -le $Index -or $p[$Index].MainWindowHandle -eq 0) { Write-Output "no window for copy $Index"; exit 1 }
 $h = $p[$Index].MainWindowHandle
 $r = New-Object WinShot+RECT

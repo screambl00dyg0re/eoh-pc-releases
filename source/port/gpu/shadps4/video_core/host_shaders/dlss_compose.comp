@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // spartanport: DLSS upscaling in Eyes of Heaven (vk_dlss.h). DLSS rebuilt the 3D scene at the
-// output size; the game then drew its HUD (and menus, fades) at the render size into its own scene
-// image. Per render pixel, the HUD's coverage is whether the scene image changed after DLSS read it
-// (`after` against the copy `before`). Uncovered pixels show DLSS's scene; covered ones show the
-// game's own pixel (scaled up), so nothing of the scene's sharper detail shows through a menu box.
-// Both are blended bilinearly between render pixels. Without DLSS this frame (has_dlss 0: a frame
-// without a camera while upscaling), the game's frame is only scaled up, through the same path, so
-// the picture does not switch between this path and the presenter's (flicker).
+// output size; that scene, shrunk to the render size (`before`), went back into the game's scene
+// image, and the game then drew its HUD (and menus, fades) into it (`after`). Where nothing changed,
+// DLSS's scene is shown. Elsewhere the game's own pixel is shown, scaled up, plus the fine detail the
+// shrinking lost, as far as the HUD is see-through there: `after` = `before` x transparency + the
+// HUD's own colour, so the transparency is the slope between the two over the 3x3 render pixels
+// around. It counts only when they follow each other closely, so no scene detail shows through a
+// solid menu box. Without the detail, the scene under a pulsing glow or a fade went from sharp to
+// soft and back. Without DLSS this frame (has_dlss 0: a frame without a camera while upscaling), the
+// game's frame is only scaled up, through the same path, so the picture does not switch between this
+// path and the presenter's (flicker).
 // The result is stored as the scene image's own bytes in RGBA order. The presenter reads it through
 // an RGBA sRGB view, as it reads the game's display buffer (whose bytes are the scene's too, but in
 // BGRA order). Tried and wrong: a BGRA view (red and blue swapped), sRGB-encoding the bytes
-// (washed out); adding the HUD's difference to DLSS's scene (scene detail showed through menus).
+// (washed out); adding the HUD's difference to DLSS's scene everywhere (scene detail showed through menus).
 #version 450
 #extension GL_EXT_samplerless_texture_functions : require
 
@@ -18,7 +21,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(binding = 0) uniform texture2D upscaled; // output size, DLSS
 layout(binding = 1) uniform texture2D after;    // render size, the scene image with the HUD
-layout(binding = 2) uniform texture2D before;   // render size, the scene image DLSS read
+layout(binding = 2) uniform texture2D before;   // render size, DLSS's scene shrunk
 layout(binding = 3, rgba8) uniform writeonly image2D display; // output size
 
 layout(push_constant) uniform Params {
@@ -35,24 +38,67 @@ void main() {
     const vec2 position = clamp((vec2(pixel) + 0.5) * vec2(in_size) / vec2(out_size) - 0.5, vec2(0.0),
                                 vec2(in_size - 1));
     const ivec2 a = ivec2(floor(position));
-    const ivec2 b = min(a + 1, in_size - 1);
     const vec2 f = position - vec2(a);
-    const ivec2 texels[4] = ivec2[4](a, ivec2(b.x, a.y), ivec2(a.x, b.y), b);
     const float weights[4] =
         float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    const vec3 scene = has_dlss != 0 ? texelFetch(upscaled, pixel, 0).rgb : vec3(0.0);
-    vec3 color = vec3(0.0);
+    // The four render pixels blended here (the middle ones) and the ring around them.
+    const bool dlss = has_dlss != 0;
+    vec3 game[16];
+    vec3 back[16];
+    bool untouched = dlss;
     for (int i = 0; i < 4; ++i) {
-        const vec3 game = texelFetch(after, texels[i], 0).rgb;
-        vec3 value = game;
-        if (has_dlss != 0) {
-            const vec3 change = abs(game - texelFetch(before, texels[i], 0).rgb);
-            // Untouched by the HUD: DLSS's scene (the bytes are equal, so a tiny threshold).
-            if (max(change.r, max(change.g, change.b)) < 0.6 / 255.0) {
-                value = scene;
+        const int n = 5 + (i & 1) + 4 * (i >> 1);
+        const ivec2 texel = min(a + ivec2(i & 1, i >> 1), in_size - 1);
+        game[n] = texelFetch(after, texel, 0).rgb;
+        back[n] = dlss ? texelFetch(before, texel, 0).rgb : vec3(0.0);
+        const vec3 change = abs(game[n] - back[n]);
+        // The bytes are equal, so a tiny threshold.
+        untouched = untouched && max(change.r, max(change.g, change.b)) < 0.6 / 255.0;
+    }
+    if (untouched) {
+        imageStore(display, pixel, vec4(texelFetch(upscaled, pixel, 0).rgb, 1.0));
+        return;
+    }
+    vec3 color = vec3(0.0);
+    vec3 shrunk = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        const int n = 5 + (i & 1) + 4 * (i >> 1);
+        color += weights[i] * game[n];
+        shrunk += weights[i] * back[n];
+    }
+    if (dlss) {
+        for (int n = 0; n < 16; ++n) {
+            const ivec2 at = ivec2(n & 3, n >> 2);
+            if (all(greaterThan(at, ivec2(0))) && all(lessThan(at, ivec2(3)))) {
+                continue;
             }
+            const ivec2 texel = clamp(a + at - 1, ivec2(0), in_size - 1);
+            game[n] = texelFetch(after, texel, 0).rgb;
+            back[n] = texelFetch(before, texel, 0).rgb;
         }
-        color += weights[i] * value;
+        // One step of a byte, squared: flat places count as see-through, there is no detail to lose.
+        const float flat_scene = 1.0 / (255.0 * 255.0);
+        float see_through = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const int first = (i & 1) + 4 * (i >> 1);
+            vec3 sum_g = vec3(0.0), sum_b = vec3(0.0);
+            float gg = 0.0, bb = 0.0, gb = 0.0;
+            for (int k = 0; k < 9; ++k) {
+                const int n = first + k % 3 + 4 * (k / 3);
+                sum_g += game[n];
+                sum_b += back[n];
+                gg += dot(game[n], game[n]);
+                bb += dot(back[n], back[n]);
+                gb += dot(game[n], back[n]);
+            }
+            const float var_g = max(gg - dot(sum_g, sum_g) / 9.0, 0.0) / 9.0 + flat_scene;
+            const float var_b = max(bb - dot(sum_b, sum_b) / 9.0, 0.0) / 9.0 + flat_scene;
+            const float both = max(gb - dot(sum_g, sum_b) / 9.0, 0.0) / 9.0 + flat_scene;
+            const float slope = min(both / var_b, 1.0);
+            const float follows = both * both / (var_g * var_b);
+            see_through += weights[i] * slope * smoothstep(0.8, 0.98, follows);
+        }
+        color += see_through * (texelFetch(upscaled, pixel, 0).rgb - shrunk);
     }
     imageStore(display, pixel, vec4(clamp(color, 0.0, 1.0), 1.0));
 }

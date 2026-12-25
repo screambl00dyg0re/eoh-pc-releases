@@ -226,6 +226,10 @@ struct PushData {
     static constexpr u32 BufOffsetIndex = UdRegsIndex + NUM_USER_DATA_REGS / 4;
     static constexpr u32 MotionParamIndex = BufOffsetIndex + NUM_BUFFERS / 16 + 1;
     static constexpr u32 SceneSizeIndex = MotionParamIndex + 1;
+    static constexpr u32 MotionParamsAddressIndex = SceneSizeIndex + 1;
+    static constexpr u32 MotionPositionsAddressIndex = MotionParamsAddressIndex + 1;
+    /// What every pipeline pushes. Motion pipelines push the two addresses below as well.
+    static constexpr u32 BaseSize = 128;
 
     float xoffset;
     float yoffset;
@@ -235,13 +239,18 @@ struct PushData {
     std::array<u8, NUM_BUFFERS> buf_offsets;
     u32 motion_param; ///< spartanport: object motion parameter index (0: off)
     u32 scene_size; ///< reduced width | height << 16; zero means native pixel coordinates
+    // Pushed, not in the shader: a shader that holds an address of this session cannot be saved.
+    u64 motion_params_address;    ///< MotionVectors::params_address
+    u64 motion_positions_address; ///< MotionVectors::positions_address
 
     void AddOffset(u32 binding, u32 offset) {
         ASSERT(offset < 256 && binding < buf_offsets.size());
         buf_offsets[binding] = offset;
     }
 };
-static_assert(sizeof(PushData) <= 128,
+static_assert(sizeof(PushData) == PushData::BaseSize + 16 &&
+              offsetof(PushData, motion_params_address) == PushData::BaseSize);
+static_assert(PushData::BaseSize <= 128,
               "PushData size is greater than minimum size guaranteed by Vulkan spec");
 
 } // namespace Shader

@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
+#include "video_core/renderer_vulkan/vk_button_pictures.h"
 #include "video_core/renderer_vulkan/vk_eoh_ui.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "spartanport_threads.h"
@@ -32,6 +33,8 @@
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
+
+#include <vulkan/vulkan_format_traits.hpp>
 
 namespace Vulkan {
 
@@ -75,6 +78,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     dlss = std::make_unique<Dlss::Pass>(instance, scheduler, texture_cache, runtime);
     if (object_motion->ForDlss()) dlss->SetObjectMotion(object_motion.get());
     eoh_ui = std::make_unique<EohUi>(instance, scheduler, texture_cache, runtime, *scene_targets, *dlss);
+    button_pictures = std::make_unique<ButtonPictureImages>(instance, scheduler, texture_cache, runtime);
     if (!EmulatorSettings.IsNullGPU()) {
         liverpool->BindRasterizer(this);
     }
@@ -148,6 +152,8 @@ bool Rasterizer::FilterDraw() {
         // TODO: check for a valid MRT1 to promote the draw to the resolve pass.
         LOG_TRACE(Render_Vulkan, "FMask decompression pass skipped");
         ScopedMarkerInsert("FmaskDecompress");
+        // spartanport: skipping decompression must still apply a pending colour clear.
+        EliminateFastClear();
         return false;
     }
     if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Resolve) {
@@ -1096,6 +1102,7 @@ void Rasterizer::DiagPassBoundary(bool force) {
 }
 
 void Rasterizer::NoteEohUi(const GraphicsPipeline* pipeline) {
+    button_pictures->OnDraw();
     if (!eoh_ui->Enabled() || !pipeline->GetGraphicsKey().mrt_mask) return;
     eoh_ui->OnDraw(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
                    pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash, cb_descs[0].first);
@@ -1286,6 +1293,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                 .vertices = range,
             });
         }
+    }
+    if (buttons_info >= 0) { // the fight's strip shows the skills' own keys (vk_button_pictures.h)
+        if (const auto strip = button_pictures->StripView()) image_infos[buttons_info].imageView = strip;
     }
     pipeline->BindResources(set_writes, push_data);
     // spartanport: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
@@ -1818,6 +1828,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     set_writes.clear();
     buffer_infos.clear();
     image_infos.clear();
+    buttons_info = -1;
     // spartanport: G-buffer passes sample material textures for a scene rendered below the output
     // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
     // log2(render / output)). Shadows, post-processing and UI keep the guest's bias.
@@ -2008,6 +2019,14 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
                 !SpartanToggle::Disabled(SpartanToggle::PreparedResources)
             ? &prepared->vertex
             : nullptr;
+    // spartanport: TryPreparedPipeline compared the V#s when the pipeline was chosen, but a
+    // write queued before this draw (WriteData, DMA) can change the table after that. Stale
+    // addresses or strides stretch polygons across the screen: the V#s are read again then.
+    if (ready &&
+        !fetch->SharpsUnchanged(pipeline->GetStage(Shader::SwStage::Vertex), ready->buffers)) {
+        NoteStaleVertexInputs();
+        ready = nullptr;
+    }
     if (ready) {
         attributes.assign(ready->attributes, ready->attributes + ready->count);
         bindings.assign(ready->bindings, ready->bindings + ready->count);
@@ -2105,6 +2124,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     auto& host_sizes = v.host_sizes;
     auto& host_strides = v.host_strides;
     u32 stream_with_memory = 0;
+    std::span<const u8> frame_places; // of a HUD frame whose points were just moved
     for (const auto& buffer : guest_buffers) {
         if (buffer.base_address != 0 && buffer.GetSize() > 0) {
             const auto host_buffer_info =
@@ -2123,6 +2143,24 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
         }
         host_sizes.push_back(buffer.GetSize());
         host_strides.push_back(buffer.GetStride());
+        // The HUD's cooldowns around a key instead of a round button (vk_button_pictures.h).
+        const auto draw_instead = [&](std::span<const u8> copy) {
+            auto& stream = buffer_cache.GetStreamBuffer();
+            host_buffers.back() = stream.Handle();
+            host_offsets.back() = stream.Copy(copy.data(), copy.size(), 16);
+        };
+        if (buffer.GetStride() == ButtonPictures::BandStride && ButtonPictures::BandCount(buffer.num_records)) {
+            const auto band = button_pictures->Band(buffer.base_address, buffer.num_records, frame_places);
+            if (!band.empty()) draw_instead(band);
+        } else if (buffer.GetStride() == ButtonPictures::BandStride &&
+                   (buffer.num_records == ButtonPictures::StripStart || buffer.num_records == ButtonPictures::DualHeat)) {
+            const auto key = button_pictures->Strip(buffer.base_address, buffer.num_records, frame_places);
+            if (!key.empty()) draw_instead(key);
+        } else if (!frame_places.empty() && buffer.GetSize() == frame_places.size() &&
+                   buffer.GetDataFmt() == AmdGpu::DataFormat::Format16_16) {
+            draw_instead(frame_places);
+            frame_places = {};
+        }
     }
 
     v.num_buffers = static_cast<u32>(guest_buffers.size());
@@ -2299,10 +2337,20 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
         return false;
     }
 
-    // Image clear must be valid
+    // Image clear must be valid and number of component must match
+    // spartanport: a cached image of another format with the same size (R32 where the game now
+    // writes RGBA8) must not take a clear made for the buffer's format.
     VideoCore::Image& image1 = texture_cache.GetImage(image1_id);
     if (image1.info.guest_size != buf1.GetSize() || image1.info.num_bits != buf1_bpp ||
-        image1.info.props.is_depth) {
+        image1.info.props.is_depth ||
+        AmdGpu::NumComponents(buf1.GetDataFmt()) != vk::componentCount(image1.info.pixel_format)) {
+        return false;
+    }
+    // spartanport: the component count alone lets RGBA8 over RGB10A2, or UNORM over sRGB, through.
+    // Take the shortcut only when the buffer's format is exactly the image's format (godlyfast).
+    const vk::Format buffer_format =
+        LiverpoolToVK::TrySurfaceFormat(buf1.GetDataFmt(), buf1.GetNumberFmt());
+    if (buffer_format == vk::Format::eUndefined || buffer_format != image1.info.pixel_format) {
         return false;
     }
 
@@ -2575,6 +2623,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     // TextureSetMemo: what this call resolves, to remember when the set qualifies.
     std::array<TextureSetEntry, TextureSet::MaxImages> resolved{};
     bool set_ok = set_slot != nullptr;
+    // spartanport: the generation the first binding resolved under. A later binding's FindImage
+    // may (un)register images, which can change an earlier binding's answer; stamping the set
+    // with the generation after that kept replaying the earlier answer (the found_id memo already
+    // records only when the generation did not move).
+    const u64 set_generation = texture_cache.RegistryGeneration();
     // SampleSceneProxies: bindings that may read a reduced scene proxy instead of the native
     // image (normalized sampling only; see Shader::ImageResource::needs_native).
     boost::container::small_vector<bool, 16> binding_proxy_ok;
@@ -2719,21 +2772,24 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     for (u32 binding_index = 0; binding_index < image_bindings.size(); ++binding_index) {
         auto& [image_id, desc_ptr] = image_bindings[binding_index];
         auto* memo_entry = image_binding_entries[binding_index];
-        const auto& desc = *desc_ptr;
-        bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
-        if (!image_id) {
-            image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
-        } else {
+        // spartanport: rebind before taking the descriptor. FindImage moves the copy's view to
+        // the subresource of the image that replaced the old one, so the view below must use it.
+        if (image_id) {
             if (auto& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
                 old_image.binding = {};
-                auto& rebind_desc = image_desc_storage.emplace_back(desc);
+                auto& rebind_desc = image_desc_storage.emplace_back(*desc_ptr);
                 desc_ptr = &rebind_desc;
                 image_id = texture_cache.FindImage(rebind_desc);
                 memo_entry = nullptr;
                 set_ok = false;
             }
-
+        }
+        const auto& desc = *desc_ptr;
+        bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
+        if (!image_id) {
+            image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+        } else {
             bound_images.emplace_back(image_id);
 
             auto& image = texture_cache.GetImage(image_id);
@@ -2797,6 +2853,15 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 // spartanport: the display pass reads the upscaled frame (scaled presets).
                 upscaler->RedirectSampled(image_id, image_view.info, view, layout);
             }
+            if (image.button_sheet && !is_storage) {
+                // The keyboard's button pictures in place of the game's (vk_button_pictures.h).
+                if (const auto drawn = button_pictures->View(image_id, image, desc.view_info)) {
+                    view = drawn;
+                    layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+                    if (image.button_sheet == 1 + ButtonPictures::Buttons) buttons_info = s32(image_infos.size());
+                }
+                set_ok = false; // the device in use can change without the T#s changing
+            }
             image_infos.emplace_back(VK_NULL_HANDLE, view, layout);
             if (set_ok && binding_index < resolved.size()) {
                 resolved[binding_index] = {image_id, *image_view.image_view, image.backing,
@@ -2805,9 +2870,10 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             }
         }
     }
-    if (set_ok && image_bindings.size() == stage.images.size()) {
+    if (set_ok && image_bindings.size() == stage.images.size() &&
+        texture_cache.RegistryGeneration() == set_generation) {
         // Remember the set: the same T#s resolve the same way while no image is (un)registered.
-        set_slot->generation = texture_cache.RegistryGeneration();
+        set_slot->generation = set_generation;
         set_slot->scene_generation = scene_targets->Generation();
         set_slot->count = static_cast<u32>(stage.images.size());
         std::copy_n(resolved.begin(), set_slot->count, set_slot->entries.begin());
@@ -2934,7 +3000,8 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         // Proxy entries need a current proxy; native entries of a proxied image go through
         // BindTextures, which may sample the proxy instead.
         const bool proxies_on = !SpartanToggle::Disabled(SpartanToggle::SampleSceneProxies);
-        if (image.backing != entry.backing || image.binding.needs_rebind ||
+        // An image that became a button sheet goes through BindTextures, which shows the keyboard's.
+        if (image.backing != entry.backing || image.button_sheet || image.binding.needs_rebind ||
             image.binding.is_target || !texture_cache.IsUpToDate(entry.id) ||
             (entry.proxy ? !proxies_on ||
                                !scene_targets->ProxyCurrent(image, entry.range.base.level,

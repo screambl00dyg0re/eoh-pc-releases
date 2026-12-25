@@ -17,8 +17,8 @@
  * The graphics library's heap is restored with the fight: fight objects point into it, and rewinding one
  * without the other leaves pointers to freed objects (the first crash). Its threads are given SETTLE_MS to
  * finish the last frame first, and go back too (runtime_threads_save): they sleep with pointers into these
- * heaps on their stacks (the second crash). Pages that still change while the game thread stands here belong to sound
- * and timing threads and are left alone ("noise"), as are the sound heap, the sound libraries' globals and
+ * heaps on their stacks (the second crash). In this test mode pages that still change while the game thread stands here
+ * are taken for other threads' and left alone ("noise"; the fast mode puts them back), as are the sound heap, the sound libraries' globals and
  * memory, GPU-visible memory, and thread and lock objects.
  *
  * SPARTAN_R2=2 is the fast mode, the way the real rollback will save: every fight frame is saved by its
@@ -494,9 +494,12 @@ static void compare(uint32_t frame) {
 
 /* ---- the fast mode ---- */
 enum { REPORT=300, SETTLED_US=40000, SLOW_MS=40, SLOW_LINES=100 };
-enum { LEARN=20 };
-static int asleep_normally=-1, learning;       /* frames left to find the sound threads' pages */
-static long theirs;
+enum { LEARN=20, LEARN_TRIES=200, START_TRIES=60 };
+static int asleep_normally=-1, learning;       /* quiet frames left before the drawing threads' count is trusted */
+static long changed;
+static int learn_tries, learn_skipped;         /* frames looked at; those in which a drawing thread was busy */
+static int saved_asleep, more_asleep;       /* the drawing threads slept at the latest save; saves in a row with more asleep than counted */
+static int more_rested;                        /* pauses in a row after which more slept than counted */
 static double latest_save, rewind_took;     /* ms */
 static struct { int n, slow; double all, worst, idle, least; } pace;
 static struct timespec started;             /* the shown frame now running got its turn */
@@ -548,14 +551,24 @@ void runtime_r2_prime(void) {
            ok ? "" : " - failed, the copy is made at the fight's start");
     fflush(stdout);
 }
+static void count_asleep(void);
+/* 1: started; 0: later; -1: a drawing thread is busy, try the next frame (the first copy is a save too: a correction can go
+ * back to it). */
 static int fast_start(uint32_t frame) {
+    static int tries;
+    wait_asleep();
+    saved_asleep=runtime_eventflag_sleepers()>=asleep_normally;
+    if (!saved_asleep && ++tries<START_TRIES) return -1;
+    /* Never that many asleep: the count was too high, and every save would wait in vain. Too low is put right while learning. */
+    if (!saved_asleep) { asleep_normally=runtime_eventflag_sleepers(); saved_asleep=1; }
+    tries=0;
     if (!find_pieces(0)) return 0;
     int watched; uint64_t compared;
     UndoRange *ranges=fast_ranges(&watched,&compared);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC,&t0);
     if (!runtime_undo_start(ranges,piece_count)) { puts("R2 fast: cannot start the undo log, off"); r2_on=0; return 0; }
     const double took=ms_since(&t0);
-    learning=LEARN; theirs=0;
+    learning=LEARN; changed=0; learn_tries=learn_skipped=more_asleep=more_rested=0;
     mapped_then=runtime_memory_changes;
     slot_now=0;
     born_at[0]=runtime_threads_born();
@@ -570,9 +583,77 @@ static int fast_start(uint32_t frame) {
     undo_ready=1;
     return 1;
 }
+/* The drawing threads' normal count, at a fight's start: the highest seen once it has held still for STEADY_MS. */
+enum { STEADY_MS=15, COUNT_MS=150 };
+static void count_asleep(void) {
+    sleep_ms(SETTLE_MS);
+    int most=runtime_eventflag_sleepers(), last=most;
+    struct timespec start, still; clock_gettime(CLOCK_MONOTONIC,&start); still=start;
+    while (ms_since(&still)<STEADY_MS && ms_since(&start)<COUNT_MS) {
+        sleep_ms(1);
+        const int now=runtime_eventflag_sleepers();
+        if (now!=last) { last=now; clock_gettime(CLOCK_MONOTONIC,&still); }
+        if (now>most) most=now;
+    }
+    asleep_normally=most;
+}
+/* The count is still too low when a drawing thread was busy for longer (a shader compile: 14 instead of 15, the crash of
+ * 2026-12-25): saves then do not wait for that thread and may catch it in the middle of its work. More asleep at two saves
+ * in a row, or after two pauses in a row, is the real count. Only while learning (no rewind can go back to those saves yet,
+ * see runtime_r2_ready): a count that is one too high would make every save of the fight wait in vain. */
+static void count_more(int asleep) {
+    printf("R2 fast: %d drawing threads sleep, not %d: saves wait for all of them from now on\n",asleep,asleep_normally);
+    fflush(stdout);
+    asleep_normally=asleep; more_asleep=more_rested=0;
+    learning=LEARN;                     /* learn_tries goes on: the search must end */
+}
+static void check_asleep(void) {
+    const int asleep=runtime_eventflag_sleepers();
+    saved_asleep=asleep>=asleep_normally;
+    if (!learning || asleep<=asleep_normally) { more_asleep=0; return; }
+    if (++more_asleep>=2) count_more(asleep);
+}
+/* A fight's first frames, with a short pause in each: is the count right? Returns 1 when the search is over.
+ * Until 2026-12-25 every page that changed in these pauses was taken for a sound thread's and left out of the fight's
+ * rewinds. That tore the game's own data apart: drawing pages of a thread still at work (null read at 0x125f1d5 at the
+ * first rewind: rb-run69 and beta 7's first build), or a page of the C library's heap (a block freed twice). The sound
+ * library's memory is outside every rewind anyway (runtime_sound_alloc). Now every page goes back, and they are only shown. */
+static int learn_asleep(void) {
+    sleep_ms(NOISE_MS);
+    const int asleep=runtime_eventflag_sleepers();
+    if (asleep>asleep_normally) {       /* one fell asleep during the pause: it was busy, and not counted */
+        ++learn_skipped;
+        if (++more_rested>=2) count_more(asleep);
+    } else if (more_rested=0, !saved_asleep || more_asleep || asleep<asleep_normally) ++learn_skipped;
+    else {
+        const long n=runtime_undo_changed();
+        if (n>0) changed+=n;
+        --learning;
+    }
+    if (++learn_tries>=LEARN_TRIES) learning=0;     /* go on with the count there is */
+    if (learning) return 0;
+    if (learn_skipped) printf("R2 fast: a drawing thread was busy in %d of the first %d frames\n",learn_skipped,learn_tries);
+    return 1;
+}
+int runtime_r2_asleep(void) { return asleep_normally; }
+/* SPARTAN_R2_TEST_BUSY=<ms> (test): the render thread starts its work that much late in fight frames 58 to 75, so it is busy
+ * while the drawing threads are counted. */
+static int busy_ms;
+static long long fight_frame(void);
+static void woken(void) {
+    const long long f=fight_frame();
+    if (f<58 || f>75 || hidden) return;
+    const char *name=runtime_thread_current_name();
+    if (name && !strcmp(name,"RenderThread")) sleep_ms(busy_ms);
+}
+static void busy_test_init(void) {
+    const char *busy=getenv("SPARTAN_R2_TEST_BUSY"); busy_ms=busy ? atoi(busy) : 0;
+    if (busy_ms>0) { runtime_flag_woken_hook=woken; printf("R2 fast: TEST: the render thread is %d ms late in frames 58 to 75\n",busy_ms); }
+}
 static void fast_save(void) {
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC,&t0);
     const double waited=wait_asleep();
+    check_asleep();
     const long pages=runtime_undo_save();
     const double memory=ms_since(&t0)-waited;
     slot_now=(slot_now+1)%(UNDO_SAVES+1);
@@ -698,8 +779,9 @@ static void fast_frame(uint32_t frame) {
     if (!undo_ready) {
         if (frame<scene_frame+SETTLE) return;
         /* Idle time is short: first count the sleeping threads, a frame later copy the memory. */
-        if (frame==scene_frame+SETTLE || asleep_normally<0) { sleep_ms(SETTLE_MS); asleep_normally=runtime_eventflag_sleepers(); return; }
-        if (!fast_start(frame)) { scene_frame=frame; return; }      /* tries again later */
+        if (frame==scene_frame+SETTLE || asleep_normally<0) { count_asleep(); return; }
+        const int begun=fast_start(frame);
+        if (begun<=0) { if (!begun) scene_frame=frame; return; }      /* tries again later */
     }
     else if (state==RUN && frame>=target_frame) {
         fast_rewind(frame);    /* this frame is not saved: back from the save before it */
@@ -709,11 +791,8 @@ static void fast_frame(uint32_t frame) {
     else if (correcting) { sounds_replayed(); fast_rewind(frame); return; }
     else { fast_save(); ++saves_back; }                            /* waits for the drawing threads */
     if (!r2_on) return;
-    if (learning) {        /* what changes while the game stands still belongs to sound threads */
-        sleep_ms(NOISE_MS);
-        const long n=runtime_undo_ignore_changes();
-        if (n>0) theirs+=n;
-        if (!--learning) { printf("R2 fast: %ld pages belong to sound threads\n",theirs); next_frame=frame+2; }
+    if (learning) {        /* are all drawing threads counted? */
+        if (learn_asleep()) { printf("R2 fast: %ld pages changed in the pauses, %d drawing threads\n",changed,asleep_normally); next_frame=frame+2; }
         return;
     }
     if (state==RERUN && frame>=target_frame) {
@@ -839,8 +918,9 @@ static void online_top(uint32_t frame) {
     }
     if (!undo_ready) {
         if (frame<scene_frame+SETTLE) return;
-        if (frame==scene_frame+SETTLE || asleep_normally<0) { sleep_ms(SETTLE_MS); asleep_normally=runtime_eventflag_sleepers(); return; }
-        if (!fast_start(frame)) { scene_frame=frame; return; }
+        if (frame==scene_frame+SETTLE || asleep_normally<0) { count_asleep(); return; }
+        const int begun=fast_start(frame);
+        if (begun<=0) { if (!begun) scene_frame=frame; return; }
         labels[0]=frame; label_count=1;
         printf("R4: rollback ready at fight frame %u\n",frame); fflush(stdout);
         return;
@@ -885,11 +965,8 @@ static void online_top(uint32_t frame) {
     if (!r2_on) return;
     online_label(frame);
     gate_release();
-    if (learning) {        /* what changes while the game stands still belongs to sound threads */
-        sleep_ms(NOISE_MS);
-        const long n=runtime_undo_ignore_changes();
-        if (n>0) theirs+=n;
-        if (!--learning) printf("R4: %ld pages belong to sound threads\n",theirs);
+    if (learning) {        /* are all drawing threads counted? */
+        if (learn_asleep()) printf("R4: %ld pages changed in the pauses, %d drawing threads\n",changed,asleep_normally);
     }
     if (cost.n==0 && back.n) {          /* fast_save just printed its 300-save report */
         printf("R4: %d replays, %.1f frames back on average (most %d), %.2f ms each with the replay (worst %.1f); %d could not go back far enough; "
@@ -988,6 +1065,7 @@ int runtime_r2_online_init(unsigned char *image, long long (*frame)(void), void 
     r2_fast=1; r2_online=1; runtime_threads_verbose=0;
     online_frame=frame; online_keep=keep;
     runtime_flag_wait_hook=frame_wait;
+    busy_test_init();
     snprintf(r2_dir,sizeof(r2_dir),"%s",".");
     r2_image=image; r2_on=1; runtime_keep_locks=1;
     puts("R4: online rollback on: every fight frame is saved, late buttons are guessed and wrong guesses replayed");
@@ -1008,6 +1086,7 @@ int runtime_r2_init(unsigned char *image, const char *dir) {
     e=getenv("SPARTAN_R2_EVERY");
     r2_every=r2_fast && !r2_guess && e && !strcmp(e,"1");
     if (r2_fast) runtime_flag_wait_hook=frame_wait;
+    busy_test_init();
     snprintf(r2_dir,sizeof(r2_dir),"%s",dir);
     r2_image=image; r2_on=1; runtime_keep_locks=1;
     printf("R2: save and rewind test on (up to %d frames%s)\n",r2_most,r2_fast ? ", fast mode" : "");

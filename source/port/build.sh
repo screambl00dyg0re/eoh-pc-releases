@@ -42,6 +42,8 @@ MINGW*|MSYS*)
     if [[ -f $streamline/sl.interposer.dll ]]; then
         for f in sl.interposer.dll sl.common.dll sl.dlss.dll nvngx_dlss.dll NvLowLatencyVk.dll; do cp -u "$streamline/$f" out/; done
     fi
+    # The shader list goes beside the program, where the first start looks for it.
+    if [[ -f shaders/CUSA04909.spm ]]; then mkdir -p out/shaders; cp -u shaders/CUSA04909.spm out/shaders/; fi
     echo "Built $PWD/out/spartanport-probe.exe"
     if [[ ${1:-} == --test ]]; then
         clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_services.c src/compat_win.c -lbcrypt -o out/services-test.exe
@@ -58,6 +60,15 @@ MINGW*|MSYS*)
         # Discord status: the client against a fake Discord on a test pipe (never the real one).
         clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_eoh_discord.c src/eoh_discord.c -o out/eoh-discord-test.exe
         out/eoh-discord-test.exe
+        # "Opponents" (Cheats): stand still, guard, jump; only the other team's computer fighters.
+        clang -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_eoh_cpu_still.c -o out/eoh-cpu-still-test.exe
+        out/eoh-cpu-still-test.exe
+        # "Damage display" (Cheats): which hits make one combo.
+        clang -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_eoh_damage.c -o out/eoh-damage-test.exe
+        out/eoh-damage-test.exe
+        # "Button display" (Practice): which presses make a row.
+        clang -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_eoh_buttons.c -o out/eoh-buttons-test.exe
+        out/eoh-buttons-test.exe
         clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_savedata.c src/compat_win.c -lbcrypt -o out/savedata-test.exe
         out/savedata-test.exe
         clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_eventflag.c src/runtime_eventflag.c src/runtime_rtc.c src/compat_win.c -lbcrypt -o out/eventflag-test.exe
@@ -67,7 +78,7 @@ MINGW*|MSYS*)
         # Rollback step R2: save, rewind and replay (src/runtime_r2.c), with a fake fight.
         rm -rf out/r2-test
         clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_r2.c src/runtime_r0.c src/runtime_r1.c src/runtime_r2.c src/runtime_undo.c -o out/r2-test.exe
-        for mode in "" fast guess every "fast doubled"; do
+        for mode in "" fast guess every "fast doubled" low slow late; do
             r2_out=$(out/r2-test.exe $mode) || { echo "$r2_out"; echo "FAIL: R2 save and rewind $mode"; exit 1; }
             tail -1 <<<"$r2_out"
         done
@@ -126,8 +137,11 @@ MINGW*|MSYS*)
         ninja -C out/gpu image-test
         out/gpu/image-test.exe
         ninja -C out/gpu graphics-settings-test player-hook-test ledge-hook-test slot-vector-test subresource-extent-test irq-controller-test \
-            gpu-failure-test shader-user-data-test surface-format-test async-fetch-snapshot-test pipeline-binary-initialization-test quad-rect-tcs-test png-decode-test scene-resolution-test
-        for t in gpu-failure shader-user-data surface-format async-fetch-snapshot pipeline-binary-initialization quad-rect-tcs png-decode scene-resolution; do out/gpu/$t-test.exe; done
+            gpu-failure-test shader-user-data-test surface-format-test async-fetch-snapshot-test pipeline-binary-initialization-test quad-rect-tcs-test png-decode-test scene-resolution-test texture-layout-test readback-queue-test
+        for t in gpu-failure shader-user-data surface-format async-fetch-snapshot pipeline-binary-initialization quad-rect-tcs png-decode scene-resolution texture-layout readback-queue; do out/gpu/$t-test.exe; done
+        # The shader list and the first-start preparation (vk_shader_manifest.h, vk_shader_materialize.h).
+        ninja -C out/gpu replay-inputs-test dump-index-test precompile-state-test shader-manifest-test materialize-test >/dev/null
+        for t in replay-inputs dump-index precompile-state shader-manifest materialize; do out/gpu/$t-test.exe; done
         out/gpu/graphics-settings-test.exe
         out/gpu/player-hook-test.exe
         out/gpu/ledge-hook-test.exe
@@ -158,6 +172,8 @@ MINGW*|MSYS*)
         rm -rf -- "$install_work"
         # The launcher's Spanish, French and Italian: nothing is missing, and the names and numbers in the texts match.
         python -I tests/test_eoh_texts.py
+        # Before a release: only the zip that was tested, with the right server.txt, is let through.
+        python -I tests/test_check_release_zip.py
         # Every launcher screen drawn into out/launcher-screens (no window), in every language: each must draw, and its texts fit.
         ninja -C out/gpu eoh-ui-preview >/dev/null
         rm -rf out/launcher-screens
@@ -165,6 +181,11 @@ MINGW*|MSYS*)
             mkdir -p out/launcher-screens/$ui_language
             out/gpu/eoh-ui-preview.exe "$(cygpath -w out/launcher-screens/$ui_language)" 1 $ui_language
         done
+        # The settings menu follows the player's own controller buttons, and always keeps one for yes and one for back.
+        ninja -C out/gpu overlay-preview >/dev/null
+        bash tests/test_menu_buttons.sh out/gpu/overlay-preview.exe "$(cygpath -m "$PWD")/out/menu-buttons"
+        # Every page of that menu, drawn by the graphics card as in the game: a place for every picture.
+        bash tests/test_menu_pictures.sh out/gpu/overlay-preview.exe "$(cygpath -m "$PWD")/out/menu-pictures"
         # The launcher sits outside bin, where the DLLs are: it must need none of them.
         if ldd out/gpu/eoh-launcher.exe | grep -i '/clang64/bin/'; then echo 'FAIL: the launcher needs these DLLs'; exit 1; fi
         echo 'PASS: the launcher needs no DLL of its own'

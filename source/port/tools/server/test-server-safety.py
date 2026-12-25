@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Checks that our patched shadNet (shadnet-eoh.patch) withstands what a stranger can send it. For a TRIAL server only
 (it makes accounts and uses up the limits): deploy.sh starts one on its own ports, next to the live one.
-  test-server-safety.py PORT UDP_PORT LOG IP1 IP2 [--old]
-IP1 and IP2 are two addresses of this machine (not 127.x, which has no limits). --old: only shows which holes are open."""
-import glob, http.client, json, os, socket, struct, sys, time
+  test-server-safety.py PORT UDP_PORT LOG IP1 IP2 [--old | --tls]
+IP1 and IP2 are two addresses of this machine (not 127.x, which has no limits). --old: only shows which holes are open.
+--tls: everything through the encrypted ports (PORT + 4, web PORT + 5), and what only those must withstand."""
+import glob, http.client, json, os, socket, ssl, struct, subprocess, sys, time
 
 PORT, UDP, LOG, IP1, IP2 = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
-OLD = "--old" in sys.argv
+OLD, TLS = "--old" in sys.argv, "--tls" in sys.argv
 LOGIN, TERMINATE, CREATE, RECORD_SCORE, SCORE_RANGE, SCORE_NPIDS, TOKEN = 0, 1, 2, 31, 34, 36, 39
 CONTEXT, CREATE_ROOM, JOIN_ROOM, SEARCH_ROOM, SIGNALING, CONTEXT_STOP, SAVE = 100, 101, 102, 104, 105, 106, 201
 OK, MALFORMED, INVALID_INPUT, TOO_SOON, ALREADY, NOT_FOUND = 0, 1, 3, 4, 6, 26
 GAME, OTHER_GAME = b"NPWR09694_00", b"NPWR12997_00"
-WEB = PORT + 2
+WEB = PORT + (5 if TLS else 2)
+SIGN_IN = PORT + (4 if TLS else 0)
 failures = 0
 
 
@@ -62,10 +64,23 @@ def fields(blob):  # {field number: [bytes values]} of a protobuf message
     return out
 
 
+def tls_context(newest=ssl.TLSVersion.TLSv1_3):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the game checks the key: channel-test
+    context.minimum_version = context.maximum_version = newest
+    return context
+
+
+def connect(port, ip):
+    return socket.create_connection((IP1, port), 5, (ip, 0))
+
+
 class Client:
     def __init__(self, ip=IP1):
-        self.s = socket.create_connection((IP1, PORT), 5, (ip, 0))
+        self.s = connect(SIGN_IN, ip)
         self.s.settimeout(5)
+        if TLS:
+            self.s = tls_context().wrap_socket(self.s)
         self.packet()  # ServerInfo
 
     def exactly(self, n):
@@ -122,22 +137,28 @@ def busy():
             return os.readlink(p)
         except OSError:
             return ""
-    pid = next(p.split("/")[2] for p in glob.glob("/proc/[0-9]*/exe") if program(p) == exe)
+    pid = next((p.split("/")[2] for p in glob.glob("/proc/[0-9]*/exe") if program(p) == exe), None)
 
     def used():
+        if os.name == "nt":  # trial-pc.sh
+            return float(subprocess.check_output(["powershell", "-NoProfile", "-Command", "(Get-Process shadnet-trial-%d).CPU" % PORT]))
         return sum(map(int, open("/proc/%s/stat" % pid).read().rsplit(")", 1)[1].split()[11:13])) / os.sysconf("SC_CLK_TCK")
     before = used()
     time.sleep(1.5)
     return (used() - before) / 1.5
 
 
-def alive():
+def alive_from(ip):
     try:
         start = time.time()
-        Client(IP2)
+        Client(ip)
         return time.time() - start < 2
     except OSError:
         return False
+
+
+def alive():
+    return alive_from(IP2)
 
 
 SIGNALING_HEADER = b"\xff\x83\xff\xff\xff\xff"
@@ -232,7 +253,8 @@ check("a ranking number above 255 is refused", ca.ask(RECORD_SCORE, GAME + messa
 
 # Invitations (the web part).
 def web(method, path, token, body=b"", kind="application/json"):
-    c = http.client.HTTPConnection(IP1, WEB, timeout=5, source_address=(IP2, 0))
+    c = (http.client.HTTPSConnection(IP1, WEB, timeout=5, source_address=(IP2, 0), context=tls_context()) if TLS else
+         http.client.HTTPConnection(IP1, WEB, timeout=5, source_address=(IP2, 0)))
     try:
         c.request(method, path, body, {"Authorization": "Bearer " + token, "Content-Type": kind})
         answer = c.getresponse()
@@ -305,6 +327,48 @@ if OLD:
 c = Client()
 c.s.sendall(struct.pack("<BHIQ", 0, CREATE, 0x700000, 1))
 check("a huge packet before signing in closes the connection", c.closed(3))
+
+if TLS:
+    ours = ssl.PEM_cert_to_DER_cert(open(os.path.join(os.path.dirname(LOG), "tls", "server.crt")).read())
+    for name, port in ("sign-in", SIGN_IN), ("web", WEB):
+        with tls_context().wrap_socket(connect(port, IP1)) as s:
+            check("%s: TLS 1.3 with our key" % name, s.version() == "TLSv1.3" and s.getpeercert(True) == ours)
+        try:
+            tls_context(ssl.TLSVersion.TLSv1_2).wrap_socket(connect(port, IP1))
+            check("%s: TLS 1.2 is refused" % name, False)
+        except OSError:
+            check("%s: TLS 1.2 is refused" % name, True)
+        s = connect(port, IP1)
+        s.sendall(b"GET /status HTTP/1.1\r\nHost: x\r\n\r\n")
+        s.settimeout(3)
+        try:
+            answer = s.recv(4096)
+        except OSError:
+            answer = b""
+        check("%s: nothing is answered unencrypted" % name, b"HTTP" not in answer and b"shadnet" not in answer)
+    # Strangers that connect and stay silent must not keep others out.
+    silent = [connect(port, IP2) for port in (WEB, SIGN_IN) for _ in range(40)]
+    time.sleep(1)
+    check("40 silent strangers on each port: players still get in", alive_from(IP1))
+    c = http.client.HTTPSConnection(IP1, WEB, timeout=3, source_address=(IP1, 0), context=tls_context())
+    try:
+        c.request("GET", "/status")
+        check("and the web part answers", c.getresponse().status == 200)
+    except OSError:
+        check("and the web part answers", False)
+    time.sleep(21)
+    gone = 0
+    for s in silent:
+        s.settimeout(0.05)
+        try:
+            gone += s.recv(1) == b""
+        except socket.timeout:
+            pass
+        except OSError:
+            gone += 1
+        s.close()
+    check("all of them are closed after 20 s (%d of 80)" % gone, gone == 80)
+    check("and their places are free again", alive())
 
 # Limits.
 answers = [create("t%d%s" % (i, run)) for i in range(5)]

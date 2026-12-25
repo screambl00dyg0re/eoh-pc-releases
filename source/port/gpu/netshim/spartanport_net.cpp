@@ -276,11 +276,22 @@ extern "C" int spartanportnet_start(const char* user_dir) {
     // On the server it came from, an older file without "servers=" gets "name taken": that is this account.
     const std::string server_key = host + ":" + std::to_string(port);
     const bool new_server = !fresh && !HasServer(account, server_key);
+    // The server took the connection but gave no answer: signing in would only wait for it again. The
+    // password stays in the file, since the account may have been made: the next start then finds it.
+    const auto no_answer = [](const SpartanNet::AccountResult& created) {
+        Note("the server did not answer about the account (" + created.detail + "); staying offline");
+        EmulatorSettings.SetShadNetSessionDisabled(true);
+        ImGui::ShadNetNotify::Push(Kind::Off, "The online server didn't answer. Check your internet connection, then "
+                                              "restart the game. If it still fails, the server may be down: "
+                                              "try again later.");
+    };
     if (new_server) {
         const auto created = SpartanNet::CreateAccount(host, port, account.name, account.password,
                                                        account.name + "@eoh-pc.local");
         if (!created.connected) {
             Note("cannot reach the server to check the account (" + created.detail + ")");
+        } else if (!created.answered) {
+            no_answer(created);
         } else {
             if (created.error == ShadNet::ErrorType::NoError) {
                 Note("account " + account.name + " created on this server");
@@ -306,6 +317,8 @@ extern "C" int spartanportnet_start(const char* user_dir) {
             // Keep the name, retry creation next time.
             account.password.clear();
             WriteAccount(path, account);
+        } else if (!created.answered) {
+            no_answer(created);
         } else if (created.error == ShadNet::ErrorType::NoError) {
             Note("account " + account.name + " created");
             account.servers = server_key;

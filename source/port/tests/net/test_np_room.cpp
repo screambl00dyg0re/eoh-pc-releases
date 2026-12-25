@@ -20,6 +20,9 @@
 #include "core/libraries/np/np_types2.h"
 
 extern "C" int spartanportnet_start(const char* user_dir);
+extern "C" void spartanportgpu_net_hello_set(const void* data, int size);
+extern "C" int spartanportgpu_net_hello_heard(int max_age_ms, unsigned char* out, int entry_size, int max_entries,
+                                              int* peers);
 namespace Libraries::Np::NpManager { // defined in np_manager.cpp, not in its header
 s32 PS4_SYSV_ABI sceNpGetState(Libraries::UserService::OrbisUserServiceUserId user_id, OrbisNpState* state);
 }
@@ -296,9 +299,16 @@ int Run(bool host) {
     peer.sin_vport = Net::sceNetHtons(kGameVport);
     const std::string mine = host ? "inputs from host" : "inputs from joiner";
     const std::string theirs = host ? "inputs from joiner" : "inputs from host";
-    bool got = false;
+    // The port's own hello must come through too: it only counts from a player whose connection messages came.
+    unsigned char hello[23]{1, 2, static_cast<unsigned char>(host ? 60 : 30)};
+    spartanportgpu_net_hello_set(hello, sizeof(hello));
+    bool got = false, heard = false;
     int sent = 0;
-    for (int i = 0; i < 100 && (!got || sent < 20); ++i) {
+    for (int i = 0; i < 100 && (!got || !heard || sent < 20); ++i) {
+        unsigned char theirs_hello[4][24]{};
+        int peers = 0;
+        heard |= spartanportgpu_net_hello_heard(3000, &theirs_hello[0][0], 24, 4, &peers) == 1 &&
+                 theirs_hello[0][2] == (host ? 30 : 60);
         Net::sceNetSendto(sock, mine.data(), mine.size(), 0,
                           reinterpret_cast<Net::OrbisNetSockaddr*>(&peer), sizeof(peer));
         ++sent;
@@ -316,6 +326,11 @@ int Run(bool host) {
         return 1;
     }
     std::printf("ok P2P datagrams both ways\n");
+    if (!heard) {
+        std::printf("FAIL: no hello from the other copy\n");
+        return 1;
+    }
+    std::printf("ok hello from the other copy\n");
 
     std::this_thread::sleep_for(host ? 3s : 1s); // let the other side finish receiving
     OrbisNpMatching2LeaveRoomRequest leave{};

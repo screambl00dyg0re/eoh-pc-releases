@@ -14,6 +14,7 @@ typedef struct {
     uint32_t sdk_version;       /* from the eboot's procparam */
     uint32_t psf_attributes;    /* param.sfo ATTRIBUTE */
     int32_t width, height;      /* initial window size */
+    const char *game_dir;       /* game folder (/app0): shader code for the shader preparation */
 } SpartanGpuConfig;
 /* Registers kernel event queues (needed with or without graphics). */
 void spartanportgpu_register_kernel(void);
@@ -98,10 +99,20 @@ const volatile unsigned char *spartanportgpu_eoh_discord_flag(void);
 /* Eyes of Heaven cheats (live bytes): health for team 0 / the other team, team 0's abilities always ready. */
 const volatile unsigned char *spartanportgpu_eoh_health_team_flag(void);
 const volatile unsigned char *spartanportgpu_eoh_health_other_flag(void);
-/* Options > Cheats (Eyes of Heaven), live bytes: the other team's HH gauge full; its computer fighters stand still. */
+/* Options > Cheats (Eyes of Heaven), live bytes: the other team's HH gauge full; what its computer
+ * fighters do (0 play, 1 stand still, 2 guard, 3 keep jumping). */
 const volatile unsigned char *spartanportgpu_eoh_full_gauge_other_flag(void);
 const volatile unsigned char *spartanportgpu_eoh_cpu_still_flag(void);
+const volatile unsigned char *spartanportgpu_eoh_partner_still_flag(void);
 const volatile unsigned char *spartanportgpu_eoh_abilities_ready_flag(void);
+/* Options > Cheats, "Damage display" (live byte), and its numbers: what the last hit took, the combo's total and
+ * hits, the best combo of this fight, and whether the combo is still going. `last` below 0: no fight, nothing is drawn. */
+const volatile unsigned char *spartanportgpu_eoh_damage_display_flag(void);
+void spartanportgpu_eoh_damage_shown(int last, int total, int hits, int best, int running);
+/* Practice, "Button display" (live byte), and its list (src/eoh_buttons.h, EohHeld): `count` rows, the newest first;
+ * `held`: the newest is still down. No rows: nothing is drawn. */
+const volatile unsigned char *spartanportgpu_eoh_button_display_flag(void);
+void spartanportgpu_eoh_buttons_shown(const void *rows, int count, int held);
 /* Eyes of Heaven save cheats (Options > Cheats buttons): press counts, and the gold to show in the menu. */
 unsigned spartanportgpu_eoh_gold_presses(void);
 unsigned spartanportgpu_eoh_unlock_presses(void);
@@ -179,6 +190,8 @@ int spartanportgpu_mouse_prompt_distance(void);
 void spartanportgpu_mouse_pause_key(void);
 /* L2 aim with the mouse, set in the menu: 0 relative (follows movement), 1 absolute. */
 int spartanportgpu_mouse_aim_style(void);
+/* Eyes of Heaven's mouse camera: its speed in percent, 0 when the key layout has none. */
+int spartanportgpu_mouse_camera(void);
 /* L2 aim sensitivity in percent (10 to 200), set in the menu. */
 int spartanportgpu_mouse_aim_sensitivity(void);
 /* Frames the game has submitted for display so far (stall reports, src/runtime_thread.c). */
@@ -205,6 +218,8 @@ void spartanportgpu_notice(const char *heading, const char *title, const char *d
 /* The same for the given seconds (1-600); _clear fades out every such message now. */
 void spartanportgpu_notice_for(const char *heading, const char *title, const char *detail, int seconds);
 void spartanportgpu_notice_clear(void);
+/* 1 while the player is in the online part of the game: the settings menu never pauses it there. */
+void spartanportgpu_online(int on);
 /* The in-game trophy list (F8 / R3+R2) and the notice labels, handed over once by the runtime.
  * labels: texts of the window and of the notice (null or empty: English). items: the trophies in
  * the order of the list (their strings and png stay valid). unlocked: four 32-bit words, bit

@@ -173,10 +173,19 @@ struct Values {
     std::atomic<bool> eoh_health_other{false};
     std::atomic<bool> eoh_abilities_ready{false};
     /// Options > Cheats, Eyes of Heaven, live (2026-12-14): the other team's Heart Heat gauge stays full,
-    /// and the other team's computer-controlled fighters stand still (their AI switched off).
+    /// and what the other team's computer-controlled fighters do: 0 play, 1 stand still, 2 guard,
+    /// 3 keep jumping (EOH_DUMMY_* in src/eoh_cpu_still.h; read there as one byte).
     /// ini eoh_full_gauge_other, eoh_cpu_still.
+    /// eoh_partner_still: the same for the player's computer partner, who only fights (0) or stands still (1).
     std::atomic<bool> eoh_full_gauge_other{false};
-    std::atomic<bool> eoh_cpu_still{false};
+    std::atomic<int> eoh_cpu_still{0};
+    std::atomic<int> eoh_partner_still{0};
+    /// Options > Cheats, Eyes of Heaven, live: what your hits and combos take, on screen in offline fights
+    /// (src/eoh_damage.h, EohMenu::DrawDamage). ini eoh_damage_display.
+    std::atomic<bool> eoh_damage_display{false};
+    /// Practice, Eyes of Heaven, live: the buttons pressed last, on screen in offline fights (src/eoh_buttons.h,
+    /// EohMenu::DrawButtons). ini eoh_button_display.
+    std::atomic<bool> eoh_button_display{false};
     /// Options > Cheats, Eyes of Heaven, one-shot buttons (not saved in the ini): each press adds one;
     /// src/probe.c (eoh_save_cheats_frame) acts on the game thread: +1,000,000 gold, or the game's own
     /// unlock-everything routine. eoh_gold_now: the gold the save holds (-1 while no save is loaded).
@@ -264,6 +273,11 @@ struct Values {
     std::atomic<int> mouse_prompt_distance{48};
     /// Keep the mouse in the game window while the game has it (window.cpp). Live.
     std::atomic<bool> mouse_lock{true};
+    /// Eyes of Heaven's ready-made keyboard layout (KEY_LAYOUT_..., src/pad_defaults.h; ini key_layout): the mouse one
+    /// for new players; a file that has a key_map but no key_layout is an older player's and stays classic. Live.
+    std::atomic<int> key_layout{1};
+    /// The mouse layout's camera speed in percent, 20 to 300. Live.
+    std::atomic<int> mouse_camera_speed{150};
     /// L2 aim with the mouse (runtime_pad.c): 0 relative (follows movement), 1 absolute. Live.
     std::atomic<int> mouse_aim_style{0};
     /// L2 aim sensitivity in percent, 10 to 200: lower needs more mouse for the same stick. Live.
@@ -335,9 +349,17 @@ Values& Get();
 /// its maps when ButtonMapsVersion() changes.
 struct ButtonMaps {
     std::string pad, keys;
+    std::string mouse; ///< the list of extra mouse buttons (spartanport_mouse_buttons.h); empty: the layout's own
 };
 ButtonMaps GetButtonMaps();
 void SetButtonMaps(const ButtonMaps& maps);
+/// The keyboard layout in use as SPARTAN_KEY_MAP text; the player's own ButtonMaps::keys go on top.
+const char* KeyLayoutMap();
+/// The list of extra mouse buttons in use, and the layout's own.
+std::string MouseButtonsText();
+const char* MouseButtonsDefault();
+/// The keyboard's whole map: the layout, the player's keys, then the mouse buttons as second keys.
+std::string WholeKeyMap();
 unsigned ButtonMapsVersion();
 
 /// Eyes of Heaven mods: the mods folder and the archives this launch loaded, one name per line

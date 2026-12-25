@@ -89,6 +89,9 @@ struct MotionVectors {
     /// the position array (vec4 per vertex; element 0 is scratch), fixed for the session.
     static inline u64 params_address = 0;
     static inline u64 positions_address = 0;
+    /// Shaders read the two addresses from the push constants, so they and their pipelines can be
+    /// saved and prepared. Off only where the device takes 128 bytes: there they hold the addresses.
+    static inline bool pushed = true;
     static constexpr u32 FlagStore = 1;
     static constexpr u32 FlagLoad = 2;
     /// For DLSS (Eyes of Heaven, a forward renderer whose characters are skinned on the CPU):

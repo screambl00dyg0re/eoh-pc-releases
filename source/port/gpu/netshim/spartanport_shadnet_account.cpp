@@ -6,20 +6,7 @@
 #include <fmt/format.h>
 #include "shadnet.pb.h"
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-using SpartanSocket = SOCKET;
-static constexpr SpartanSocket kNoSocket = INVALID_SOCKET;
-static void CloseSpartanSocket(SpartanSocket s) { closesocket(s); }
-#else
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
-using SpartanSocket = int;
-static constexpr SpartanSocket kNoSocket = -1;
-static void CloseSpartanSocket(SpartanSocket s) { close(s); }
-#endif
+#include "spartanport_channel.h"
 
 namespace SpartanNet {
 namespace {
@@ -40,33 +27,17 @@ u32 GetU32(const u8* p) {
     return u32(p[0]) | u32(p[1]) << 8 | u32(p[2]) << 16 | u32(p[3]) << 24;
 }
 
-bool SendAll(SpartanSocket s, const std::vector<u8>& data) {
-    size_t done = 0;
-    while (done < data.size()) {
-        const int n = send(s, reinterpret_cast<const char*>(data.data() + done),
-                           int(data.size() - done), 0);
-        if (n <= 0) return false;
-        done += size_t(n);
-    }
-    return true;
-}
-bool RecvAll(SpartanSocket s, u8* out, size_t size) {
-    size_t done = 0;
-    while (done < size) {
-        const int n = recv(s, reinterpret_cast<char*>(out + done), int(size - done), 0);
-        if (n <= 0) return false;
-        done += size_t(n);
-    }
-    return true;
-}
+// Everything below ends at one point in time: the game waits for this before it starts.
+using Deadline = Channel::Clock::time_point;
+
 // One whole packet (header + body).
-bool RecvPacket(SpartanSocket s, std::vector<u8>& packet) {
+bool RecvPacket(Channel& channel, std::vector<u8>& packet, Deadline deadline) {
     packet.assign(kHeader, 0);
-    if (!RecvAll(s, packet.data(), kHeader)) return false;
+    if (!channel.Receive(packet.data(), kHeader, deadline)) return false;
     const u32 size = GetU32(packet.data() + 3);
     if (size < kHeader || size > 0x800000) return false;
     packet.resize(size);
-    return RecvAll(s, packet.data() + kHeader, size - kHeader);
+    return channel.Receive(packet.data() + kHeader, size - kHeader, deadline);
 }
 std::vector<u8> Request(ShadNet::CommandType command, u64 id, const std::vector<u8>& payload) {
     std::vector<u8> out;
@@ -84,34 +55,19 @@ AccountResult CreateAccount(const std::string& host, u16 port, const std::string
                             const std::string& password, const std::string& email,
                             const std::string& secret_key) {
     AccountResult result;
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* found = nullptr;
-    const std::string service = std::to_string(port);
-    if (getaddrinfo(host.c_str(), service.c_str(), &hints, &found) != 0 || !found) {
-        result.detail = fmt::format("cannot resolve {}", host);
-        return result;
-    }
-    SpartanSocket s = kNoSocket;
-    for (addrinfo* a = found; a && s == kNoSocket; a = a->ai_next) {
-        s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (s != kNoSocket && connect(s, a->ai_addr, int(a->ai_addrlen)) != 0) {
-            CloseSpartanSocket(s);
-            s = kNoSocket;
-        }
-    }
-    freeaddrinfo(found);
-    if (s == kNoSocket) {
-        result.detail = fmt::format("cannot connect to {}:{}", host, port);
+    const Deadline deadline = std::chrono::steady_clock::now() + kAccountTimeout;
+    Channel channel;
+    if (const auto opened = channel.Connect(host, port, deadline); opened != Channel::Result::Ok) {
+        result.detail = opened == Channel::Result::WrongKey    ? fmt::format("{}:{} is not our server", host, port)
+                        : opened == Channel::Result::NoAddress ? fmt::format("cannot resolve {}", host)
+                                                               : fmt::format("cannot connect to {}:{}", host, port);
         return result;
     }
 
     std::vector<u8> packet;
-    if (!RecvPacket(s, packet) || packet[0] != u8(ShadNet::PacketType::ServerInfo) ||
+    if (!RecvPacket(channel, packet, deadline) || packet[0] != u8(ShadNet::PacketType::ServerInfo) ||
         packet.size() < kHeader + 4) {
         result.detail = "no ServerInfo from the server";
-        CloseSpartanSocket(s);
         return result;
     }
     result.connected = true;
@@ -126,15 +82,17 @@ AccountResult CreateAccount(const std::string& host, u16 port, const std::string
     std::vector<u8> payload;
     PutU32(payload, u32(blob.size()));
     payload.insert(payload.end(), blob.begin(), blob.end());
-    if (!SendAll(s, Request(ShadNet::CommandType::Create, 1, payload))) {
+    const auto create = Request(ShadNet::CommandType::Create, 1, payload);
+    if (!channel.Send(create.data(), create.size())) {
         result.detail = "sending Create failed";
-        CloseSpartanSocket(s);
         return result;
     }
     // Skip notifications until the reply to packet 1 arrives.
     for (;;) {
-        if (!RecvPacket(s, packet)) {
-            result.detail = "connection closed before the Create reply";
+        if (!RecvPacket(channel, packet, deadline)) {
+            result.detail = std::chrono::steady_clock::now() >= deadline
+                                ? "no answer to the request in time"
+                                : "connection closed before the Create reply";
             break;
         }
         if (packet[0] != u8(ShadNet::PacketType::Reply)) continue;
@@ -142,12 +100,13 @@ AccountResult CreateAccount(const std::string& host, u16 port, const std::string
             result.detail = "short Create reply";
             break;
         }
+        result.answered = true;
         result.error = ShadNet::ErrorType(packet[kHeader]);
         result.detail = fmt::format("server answered {}", int(packet[kHeader]));
         break;
     }
-    SendAll(s, Request(ShadNet::CommandType::Terminate, 2, {}));
-    CloseSpartanSocket(s);
+    const auto end = Request(ShadNet::CommandType::Terminate, 2, {});
+    channel.Send(end.data(), end.size());
     return result;
 }
 

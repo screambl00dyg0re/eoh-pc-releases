@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- The Eyes of Heaven menu's own artwork (make_menu_art.py renders it into menu_art.pack). Everything here is drawn
      from code for this port; only the eyes (?eyes) are cut from the game's promotional picture, sce_sys/pic0.png.
-     ?ribbon=top|low  ?heading=Word  ?example=size|edge|blur|dof&v=N -->
+     ?ribbon=top|low  ?heading=Word  ?example=size|edge|blur|dof&v=N  ?device=ps|xbox|cap|mouse|board -->
 <html><head><meta charset="utf-8"><style>*{margin:0;padding:0}body{overflow:hidden;background:transparent}svg,canvas{position:absolute;left:0;top:0;display:block}</style></head><body>
 <svg id="art" width="3840" height="2160" viewBox="0 0 1920 1080">
     <defs>
@@ -129,6 +129,147 @@ if (ask.has('eyes')) {
       const l = x + i * (one + gap), p = `M${l + lean / 2} ${y}L${l + one + lean / 2} ${y}L${l + one - lean / 2} ${y + h}L${l - lean / 2} ${y + h}Z`;
       return `<clipPath id="e${i}"><path d="${p}"/></clipPath><path d="${p}" fill="#0b0716" stroke="#0b0716" stroke-width="11" stroke-linejoin="round"/><path d="${p}" stroke="#f1f0ec" stroke-width="5" stroke-linejoin="round"/><image clip-path="url(#e${i})" href="${pic}" x="${l + one / 2 - cx / k}" y="${y + h * .47 - cy / k}" width="${1920 / k}" height="${1080 / k}"/>`;
     }).join('') + '</g>';
+}
+// The devices on the Controls page: ?device=ps|xbox|cap|mouse|board, &lit: everything pressed, &used (board): every key in use.
+// The menu draws the plain picture and over it, from the others, only what is pressed or in use (spartanport_eoh_menu.inl, Devices:
+// it has the places of the buttons and keys, in the units here). Shapes after photographs of the real things; no makers' marks.
+if (ask.has('device')) {
+const LIT=ask.has('lit'),INK='#0b0716',W=560;
+const lg=(id,...s)=>`<linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">${s.map(([o,c,a])=>`<stop offset="${o}" stop-color="${c}" stop-opacity="${a??1}"/>`).join('')}</linearGradient>`;
+const rg=(id,cx,cy,r,...s)=>`<radialGradient id="${id}" cx="${cx}" cy="${cy}" r="${r}">${s.map(([o,c,a])=>`<stop offset="${o}" stop-color="${c}" stop-opacity="${a??1}"/>`).join('')}</radialGradient>`;
+const defs=`<defs>
+${[1,2,4,8,14].map(b=>`<filter id="b${b}" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="${b}"/></filter>`).join('')}
+${lg('shell',[0,'#8a5ff0'],[.3,'#6a3fd0'],[.7,'#46249c'],[1,'#2c1470'])}
+${lg('gold',[0,'#fff3b0'],[.45,'#e9b53a'],[.55,'#b9791c'],[1,'#f3cf5e'])}
+${lg('black',[0,'#4a4360'],[.5,'#221b30'],[1,'#0f0b18'])}
+${lg('blackR',[0,'#0d0915'],[1,'#3a3350'])}
+${lg('pad',[0,'#3d3658'],[.5,'#262038'],[1,'#17121f'])}
+${lg('ivory',[0,'#ffffff'],[.55,'#ece6fb'],[1,'#b9addf'])}
+${lg('hot',[0,'#fffcc0'],[.5,'#ffee1e'],[1,'#f2b400'])}
+${lg('dome',[0,'#575070'],[.5,'#1d172a'],[1,'#0c0814'])}
+${lg('house',[0,'#7d55e0'],[.5,'#4a27a4'],[1,'#25105e'])}
+${rg('dish',.5,.68,.62,[0,'#5b5472'],[.6,'#2a2439'],[1,'#110d1a'])}
+${rg('dishHot',.5,.68,.62,[0,'#fffbb8'],[.6,'#ffe81a'],[1,'#e9a800'])}
+${rg('well',.5,.35,.65,[0,'#050309'],[.75,'#0c0815'],[1,'#2a2140'])}
+<pattern id="tone" width="6.4" height="6.4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><circle cx="3.2" cy="3.2" r="1.75" fill="#12052f"/></pattern>
+<pattern id="dia" width="20" height="28" patternUnits="userSpaceOnUse"><rect width="20" height="28" fill="#1f1a86"/><path d="M10,0L20,14L10,28L0,14Z" fill="#171463"/><path d="M10,0L20,14L10,28L0,14Z" fill="none" stroke="#3a35b4" stroke-width=".8"/></pattern>
+<pattern id="mesh" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r=".9" fill="#7b719a"/></pattern>
+</defs>`;
+const mir=s=>s+`<g transform="translate(${W},0) scale(-1,1)">${s}</g>`;
+// A solid body: ink edge, soft light from the upper left, dark lower edge with halftone, one crisp highlight line.
+let n=0;
+function solid(d,{fill='url(#shell)',hi='#d9c4ff',lo='#14053f',edge=11,rim=44,extra='',tone=1,line=1}={}){const i='k'+(++n);return `<clipPath id="${i}"><path d="${d}"/></clipPath><mask id="m${i}" maskUnits="userSpaceOnUse" x="-20" y="-60" width="900" height="600"><g transform="translate(-6,-13)"><path d="${d}" fill="none" stroke="#fff" stroke-width="${rim}" filter="url(#b8)"/></g></mask>
+<path d="${d}" fill="${INK}" stroke="${INK}" stroke-width="${edge}" stroke-linejoin="round"/><path d="${d}" fill="${fill}"/><g clip-path="url(#${i})">
+${extra}
+<path d="${d}" transform="translate(-6,-13)" fill="none" stroke="${lo}" stroke-width="${rim}" stroke-opacity=".7" filter="url(#b8)"/>
+${tone?`<rect x="-20" y="-60" width="900" height="600" fill="url(#tone)" opacity=".5" mask="url(#m${i})"/>`:''}
+<path d="${d}" transform="translate(4,8)" fill="none" stroke="${hi}" stroke-width="13" stroke-opacity=".6" filter="url(#b4)" mask="url(#h${i})"/><mask id="h${i}" maskUnits="userSpaceOnUse" x="-20" y="-60" width="900" height="600"><rect x="-20" y="-60" width="900" height="600" fill="url(#fadeHi)"/></mask>
+${line?`<path d="${d}" transform="translate(1.500,3)" fill="none" stroke="#fff" stroke-width="5" stroke-opacity=".9" mask="url(#top${n})"/><mask id="top${n}" maskUnits="userSpaceOnUse" x="-20" y="-60" width="900" height="600"><rect x="-20" y="-60" width="900" height="600" fill="url(#fadeTop)"/></mask>`:''}</g>`}
+const fade=`<defs><linearGradient id="fadeTop" x1="0" y1="0" x2="0" y2="1"><stop offset=".2" stop-color="#fff"/><stop offset=".5" stop-color="#000"/></linearGradient><linearGradient id="fadeHi" x1="0" y1="0" x2="0" y2="1"><stop offset=".25" stop-color="#fff"/><stop offset=".62" stop-color="#333"/></linearGradient></defs>`;
+const star=(x,y,r,f)=>{let p='';for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,q=i%2?r*.45:r;p+=(i?'L':'M')+(x+q*Math.cos(a)).toFixed(2)+','+(y+q*Math.sin(a)).toFixed(2)}return `<path d="${p}Z" fill="${f}" stroke-linejoin="round"/>`};
+const text=(t,x,y,s,f,o='')=>`<text x="${x}" y="${y}" text-anchor="middle" font-family="Segoe UI Black,Segoe UI,Arial" font-weight="900" font-size="${s}" fill="${f}" ${o}>${t}</text>`;
+// Shoulder button and trigger of the left side (drawn behind the body); names are written upright on both sides.
+function shoulders(one,two,yy=0){
+  const t='M88,100C84,66 88,34 104,22C118,12 152,9 168,19C180,27 183,60 184,100Z',b='M96,146C76,116 78,76 104,66C128,58.500 166,58 180,64C192,69 195,90 196,140Z';
+  const piece=(d,f,hi)=>solid(d,{fill:LIT?'url(#hot)':f,hi:LIT?'#fff':hi,lo:LIT?'#c77a00':f.includes('ivory')?'#7a66c0':'#07040c',edge:9,rim:16,tone:0,line:0});
+  const side=piece(t,'url(#black)','#8d83ad')+`<path d="M96,54C96,36 102,27 118,22.500" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-opacity="${LIT?.95:.6}"/>`
+   +piece(b,'url(#ivory)','#fff')+`<path d="M87,102C86,86 92,76 108,71.500" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>`;
+  const c=LIT?INK:'#fff',e=INK;
+  return `<g transform="translate(0,${yy})">`+mir(side)+text('L'+two,138,48,25,c)+text('R'+two,W-138,48,25,c)+text('L'+one,138,94,25,e)+text('R'+one,W-138,94,25,e)+'</g>'}
+function face(x,y,r,mark,col){return `<circle cx="${x}" cy="${y+2}" r="${r+3.500}" fill="${INK}"/>${LIT?`<circle cx="${x}" cy="${y}" r="${r+2}" fill="url(#hot)"/>`:''}
+<circle cx="${x}" cy="${y}" r="${LIT?r-3:r}" fill="url(#dome)"/><path d="M${x-r*.62},${y+r*.52}A${r*.81},${r*.81} 0 0 0 ${x+r*.62},${y+r*.52}" fill="none" stroke="${col}" stroke-width="3" stroke-opacity=".55" stroke-linecap="round" filter="url(#b1)"/>
+${mark}<path d="M${x-r*.7},${y-r*.3}A${r*.77},${r*.77} 0 0 1 ${x+r*.42},${y-r*.64}" fill="none" stroke="#fff" stroke-width="2.600" stroke-opacity=".75" stroke-linecap="round"/>`}
+const ln=(d,c,w=4.4)=>`<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+function stick(x,y,R){ // the housing, of radius R; its top is a picture of its own, for it moves
+  return `<circle cx="${x}" cy="${y}" r="${R}" fill="url(#house)"/><path d="M${x-R*.86},${y-R*.36}A${R*.93},${R*.93} 0 0 1 ${x+R*.5},${y-R*.79}" fill="none" stroke="#efe4ff" stroke-width="3.200" stroke-linecap="round" stroke-opacity=".85"/>
+<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${INK}" stroke-width="3.400"/>
+<circle cx="${x}" cy="${y}" r="${R*.83}" fill="${INK}"/><circle cx="${x}" cy="${y}" r="${R*.8}" fill="none" stroke="url(#gold)" stroke-width="2.600"/><circle cx="${x}" cy="${y}" r="${R*.76}" fill="url(#well)"/>`}
+function cap(x,y,R){
+  const cap=R*.68,q=cap*.68;let k='';for(let i=0;i<40;i++){const a=i*Math.PI/20,c=Math.cos(a),s=Math.sin(a);k+=`M${(x+c*cap*.83).toFixed(1)},${(y+s*cap*.83).toFixed(1)}L${(x+c*cap*.97).toFixed(1)},${(y+s*cap*.97).toFixed(1)}`}
+  return `<ellipse cx="${x+2}" cy="${y+7}" rx="${cap}" ry="${cap*.98}" fill="#000" opacity=".8" filter="url(#b2)"/>
+<circle cx="${x}" cy="${y}" r="${cap+2}" fill="${INK}"/><circle cx="${x}" cy="${y}" r="${cap}" fill="${LIT?'url(#hot)':'url(#black)'}"/><path d="${k}" stroke="${LIT?'#a86a00':'#07040c'}" stroke-width="1.900" opacity=".85"/>
+<path d="M${x-cap*.8},${y-cap*.42}A${cap*.9},${cap*.9} 0 0 1 ${x+cap*.42},${y-cap*.8}" fill="none" stroke="#fff" stroke-width="3" stroke-opacity=".55" stroke-linecap="round"/>
+<circle cx="${x}" cy="${y}" r="${q+3}" fill="${LIT?'#b57600':'#0b0812'}"/><circle cx="${x}" cy="${y}" r="${q+.8}" fill="${LIT?'url(#dishHot)':'url(#dish)'}"/>
+<path d="M${x-q*.66},${y+q*.6}A${q*.9},${q*.9} 0 0 0 ${x+q*.66},${y+q*.6}" fill="none" stroke="#fff" stroke-width="2" stroke-opacity=".4" stroke-linecap="round"/>`}
+const plate=(x,y,r)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#2a1468"/><circle cx="${x}" cy="${y}" r="${r}" fill="url(#pl)"/><path d="M${x-r*.72},${y+r*.66}A${r*.98},${r*.98} 0 0 0 ${x+r*.72},${y+r*.66}" fill="none" stroke="#c9b2ff" stroke-width="2.600" stroke-linecap="round" stroke-opacity=".6"/><circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${INK}" stroke-width="3.200"/>`;
+const plDef=`<defs>${lg('pl',[0,'#1c0c50'],[1,'#4b2ba6'])}</defs>`;
+function ps(){
+  const half='M280,92H200C190,92 186,86 176,83C158,77.500 118,77 100,84C76,93 62,112 54,138C38,190 20,262 16,318C13,364 32,394 62,395C94,396 110,370 120,340C128,314 140,290 158,277A54,54 0 0 0 243,269H280';
+  const R=half.replace(/M280,92H200/,'').replace(/H280$/,'');
+  // the right half, mirrored and run backwards
+  const d='M200,92C190,92 186,86 176,83C158,77.500 118,77 100,84C76,93 62,112 54,138C38,190 20,262 16,318C13,364 32,394 62,395C94,396 110,370 120,340C128,314 140,290 158,277A54,54 0 0 0 243,269H317A54,54 0 0 0 402,277C420,290 432,314 440,340C450,370 466,396 498,395C528,394 547,364 544,318C540,262 522,190 506,138C498,112 484,93 460,84C442,77 402,77.500 384,83C374,86 370,92 360,92Z';
+  const seam='M0,262C40,268 92,284 146,300V440H0Z';
+  const grip=mir(`<path d="${seam}" fill="url(#dia)"/><path d="M0,262C40,268 92,284 146,300" fill="none" stroke="${INK}" stroke-width="9"/><path d="M0,262C40,268 92,284 146,300" fill="none" stroke="url(#gold)" stroke-width="3.600"/>`);
+  const key=(a,ax,ay)=>`<g transform="translate(112,158) rotate(${a})"><path d="M-10,-41H10Q13,-41 13,-38V-21L0,-8L-13,-21V-38Q-13,-41 -10,-41Z" fill="${INK}" stroke="${INK}" stroke-width="7" stroke-linejoin="round"/></g><g transform="translate(112,156.500) rotate(${a})"><path d="M-10,-41H10Q13,-41 13,-38V-21L0,-8L-13,-21V-38Q-13,-41 -10,-41Z" fill="${LIT?'#ffe81a':'#e9e2fa'}" stroke="${LIT?'#ffe81a':'#e9e2fa'}" stroke-width="1.500" stroke-linejoin="round"/><path d="M0,-34l5.500,8h-11z" fill="${LIT?INK:'#5a3fb0'}"/></g>`;
+  const edgeK=[0,90,180,270].map(a=>{const lo=LIT?0:{0:.0,90:.16,180:.3,270:.1}[a];return `<g transform="translate(112,156.500) rotate(${a})"><path d="M-10,-41H10Q13,-41 13,-38V-21L0,-8L-13,-21V-38Q-13,-41 -10,-41Z" fill="#4a2f96" opacity="${lo}"/></g>`}).join('');
+  const t='M194,92H366L357,168Q356,177 347,177H213Q204,177 203,168Z';
+  const pads=plate(112,158,56)+[0,90,180,270].map(a=>key(a)).join('')+edgeK+plate(448,158,56)
+   +face(448,188.500,17.500,ln('M441,181.500l14,14m0,-14l-14,14','#8fb6ff'),'#8fb6ff')+face(478.500,158,17.500,`<circle cx="478.500" cy="158" r="8.300" fill="none" stroke="#ff7a70" stroke-width="4.200"/>`,'#ff7a70')
+   +face(417.500,158,17.500,ln('M410.200,150.700h14.600v14.600h-14.600z','#ff9fdc'),'#ff9fdc')+face(448,127.500,17.500,ln('M448,118.300l9.400,15.600h-18.800z','#58e6b8'),'#58e6b8');
+  let holes='';for(const [y,c] of [[198,4],[206,5],[214,4]])for(let i=0;i<c;i++)holes+=`<circle cx="${280+(i-(c-1)/2)*9}" cy="${y}" r="2.500" fill="${INK}"/>`;
+  const pill=x=>`<rect x="${x-6.500}" y="106" width="13" height="27" rx="6.500" fill="${INK}"/><rect x="${x-3.800}" y="108.500" width="7.600" height="21" rx="3.800" fill="${LIT?'url(#hot)':'url(#ivory)'}"/>`;
+  return shoulders('1','2')+`<g transform="translate(0,30)">`+solid(d,{extra:grip})
+   +`<path d="${t}" fill="${INK}" stroke="${INK}" stroke-width="7" stroke-linejoin="round"/><path d="${t}" fill="${LIT?'url(#hot)':'url(#pad)'}"/><path d="${t}" fill="url(#mesh)" opacity=".35"/><path d="M200,99L300,99L262,171L209,171Z" fill="#fff" opacity=".09"/><path d="M201,97L208.500,165Q209.500,171.500 216,171.500H344Q350.500,171.500 351.500,165L359,97" fill="none" stroke="url(#gold)" stroke-width="2.600"/><rect x="232" y="90" width="96" height="5" rx="2.500" fill="#7fe6ff"/><rect x="232" y="88" width="96" height="9" rx="4.500" fill="#39b9ff" opacity=".7" filter="url(#b2)"/>`
+   +star(280,136,21,INK)+star(280,134.500,17.500,LIT?INK:'url(#gold)')+pill(177)+pill(383)+pads+holes+stick(198,238,53)+stick(362,238,53)
+   +`<circle cx="280" cy="241" r="14" fill="${INK}"/><circle cx="280" cy="240.500" r="11" fill="url(#gold)"/><circle cx="280" cy="240.500" r="8.600" fill="url(#dome)"/>`+star(280,240.500,6,'#f3cf5e')+'</g>'}
+function xb(){const o=100,p=(x,y)=>`${x},${y+o}`;
+  const d=`M${p(180,0)}C${p(160,-1)} ${p(152,-7)} ${p(134,-5)}C${p(110,-2)} ${p(96,10)} ${p(86,28)}C${p(66,62)} ${p(48,104)} ${p(35,150)}C${p(23,192)} ${p(15,232)} ${p(16,264)}C${p(18,300)} ${p(36,322)} ${p(62,322)}C${p(86,322)} ${p(100,306)} ${p(113,288)}C${p(132,262)} ${p(152,240)} ${p(190,238)}H370C${p(408,240)} ${p(428,262)} ${p(447,288)}C${p(460,306)} ${p(474,322)} ${p(498,322)}C${p(524,322)} ${p(542,300)} ${p(544,264)}C${p(545,232)} ${p(537,192)} ${p(525,150)}C${p(512,104)} ${p(494,62)} ${p(474,28)}C${p(464,10)} ${p(450,-2)} ${p(426,-5)}C${p(408,-7)} ${p(400,-1)} ${p(380,0)}C${p(330,5)} ${p(230,5)} ${p(180,0)}Z`;
+  const sm=`M0,${o+196}C44,${o+200} 92,${o+214} 140,${o+262}`;
+  const grip=mir(`<path d="${sm}V460H0Z" fill="url(#dia)"/><path d="${sm}" fill="none" stroke="${INK}" stroke-width="9"/><path d="${sm}" fill="none" stroke="url(#gold)" stroke-width="3.600"/>`);
+  const cy=o+168,cx=206;let dish='';for(let i=0;i<8;i++){const a=(i*45-22.5)*Math.PI/180,b=a+Math.PI/4,r=39;dish+=`<path d="M${cx},${cy}L${cx+r*Math.cos(a)},${cy+r*Math.sin(a)}A${r},${r} 0 0 1 ${cx+r*Math.cos(b)},${cy+r*Math.sin(b)}Z" fill="${['#322a47','#1f192d','#3f3658','#241d34','#564c75','#2c2540','#4a4066','#282038'][i]}"/>`}
+  const cr='M-11,-35Q-11,-37 -9,-37H9Q11,-37 11,-35V-11H35Q37,-11 37,-9V9Q37,11 35,11H11V35Q11,37 9,37H-9Q-11,37 -11,35V11H-35Q-37,11 -37,9V-9Q-37,-11 -35,-11H-11Z';
+  const dp=`<circle cx="${cx}" cy="${cy}" r="47" fill="url(#house)"/><circle cx="${cx}" cy="${cy}" r="47" fill="none" stroke="${INK}" stroke-width="3.400"/><circle cx="${cx}" cy="${cy}" r="42" fill="${INK}"/>${dish}<circle cx="${cx}" cy="${cy}" r="40" fill="none" stroke="url(#gold)" stroke-width="2.400"/>
+<g transform="translate(${cx},${cy+2}) scale(.9)"><path d="${cr}" fill="${INK}" stroke="${INK}" stroke-width="6" stroke-linejoin="round"/></g><g transform="translate(${cx},${cy-1}) scale(.9)"><path d="${cr}" fill="${LIT?'#ffe81a':'url(#ivory)'}"/><path d="M-11,-11L0,0L11,-11M-11,11L0,0L11,11" stroke="${LIT?'#b98400':'#8d7cc4'}" stroke-width="1.300" fill="none" opacity=".8"/><path d="M11,-11H37V9Q37,11 35,11H11L0,0Z" fill="#4a2f96" opacity="${LIT?0:.12}"/><path d="M-11,11H11V35Q11,37 9,37H-9Q-11,37 -11,35Z" fill="#4a2f96" opacity="${LIT?0:.2}"/>${[0,90,180,270].map(a=>`<path transform="rotate(${a})" d="M0,-31l5.500,8h-11z" fill="${LIT?INK:'#5a3fb0'}"/>`).join('')}</g>`;
+  const L=(t,x,y,c)=>face(x,y,18.500,text(t,x,y+8.600,24,c),c),ax=422,ay=o+86,s=33;
+  const small=(x,y,m)=>`<circle cx="${x}" cy="${y+1}" r="14" fill="${INK}"/><circle cx="${x}" cy="${y}" r="10.800" fill="${LIT?'url(#hot)':'url(#ivory)'}"/><g stroke="${INK}" stroke-width="2.200" fill="none" stroke-linecap="round" stroke-linejoin="round">${m}</g>`;
+  const vy=o+84;
+  return shoulders('B','T')+`<g transform="translate(0,16)">`+solid(d,{extra:grip})
+   +`<circle cx="280" cy="${o+36}" r="25" fill="${INK}"/><circle cx="280" cy="${o+35}" r="21.500" fill="url(#gold)"/><circle cx="280" cy="${o+35}" r="18" fill="url(#dome)"/>`+star(280,o+35.500,13,'url(#gold)')+`<path d="M267,${o+27}A15,15 0 0 1 286,${o+21}" fill="none" stroke="#fff" stroke-width="2.400" stroke-opacity=".7" stroke-linecap="round"/>`
+   +small(242,vy,`<rect x="236.500" y="${vy-5}" width="7" height="6"/><path d="M240,${vy+4.500}h7.500v-6.500"/>`)+small(318,vy,`<path d="M312.500,${vy-4}h11M312.500,${vy}h11M312.500,${vy+4}h11"/>`)
+   +`<rect x="266" y="${o+104}" width="28" height="15" rx="7.500" fill="${INK}"/><rect x="269" y="${o+106.500}" width="22" height="9" rx="4.500" fill="${LIT?'url(#hot)':'url(#ivory)'}"/>`
+   +stick(132,o+86,46)+dp+stick(362,o+166,46)+L('A',ax,ay+s,'#9be84f')+L('B',ax+s,ay,'#ff7a70')+L('X',ax-s,ay,'#7db4ff')+L('Y',ax,ay-s,'#ffdc4a')+'</g>'}
+function mouse(){ // a right-handed mouse from above
+  const d='M121,30C86,30 60,42 49,76C42,100 40,124 41,150C42,170 32,184 30,208C27,252 46,318 90,335C112,344 144,344 166,334C200,318 213,262 209,214C207,190 202,176 201,150C200,118 199,94 190,72C179,42 154,30 121,30Z';
+  const cut='M20,146C58,168 90,172 121,170C152,172 182,168 222,146',id='mo';
+  const thumb='M41,150C50,168 60,186 60,214C60,250 66,290 84,333L20,340V150Z',far='M201,150C194,172 188,190 188,216C188,252 182,292 168,333L230,340V150Z';
+  const line=p=>`<path d="${p}" fill="none" stroke="${INK}" stroke-width="8"/><path d="${p}" fill="none" stroke="url(#gold)" stroke-width="3.200"/>`;
+  const t1='M41,150C50,168 60,186 60,214C60,250 66,290 84,333',f1='M201,150C194,172 188,190 188,216C188,252 182,292 168,333';
+  const extra=`<path d="${thumb}" fill="url(#dia)"/><path d="${far}" fill="url(#dia)"/>`;
+  const side=p=>`<path d="${p}" fill="${LIT?'url(#hot)':'url(#ivory)'}" stroke="${INK}" stroke-width="4.500" stroke-linejoin="round"/>`;
+  const f=LIT?'url(#hot)':'url(#ivory)',sh=LIT?'#c97a00':'#6b55b8';
+  return `<defs>${lg('cable',[0,'#000'],[.12,'#000'],[.75,'#fff'])}</defs><mask id="cb" maskUnits="userSpaceOnUse" x="90" y="0" width="70" height="40"><rect x="90" y="0" width="70" height="40" fill="url(#cable)"/></mask><g mask="url(#cb)"><path d="M121,40C121,18 128,10 128,-10" fill="none" stroke="${INK}" stroke-width="16"/><path d="M121,40C121,18 128,10 128,-10" fill="none" stroke="#5b4a92" stroke-width="8"/><path d="M118.500,40C118.500,18 125.500,10 125.500,-10" fill="none" stroke="#c9b8f5" stroke-width="2.200"/></g>`
+   +solid(d,{extra,rim:34,line:0})+`<clipPath id="${id}"><path d="${d}"/></clipPath><g clip-path="url(#${id})">${line(t1)}${line(f1)}
+<path d="M20,0H222V146C182,168 152,172 121,170C90,172 58,168 20,146Z" fill="${f}"/>
+<path d="${d}" transform="translate(-5,-3)" fill="none" stroke="${sh}" stroke-width="22" stroke-opacity=".5" filter="url(#b4)" clip-path="url(#btn)"/><clipPath id="btn"><path d="M121,0H222V146C182,168 152,172 121,170Z"/></clipPath>
+<path d="M20,132C58,154 90,158 121,156C152,158 182,154 222,132" fill="none" stroke="${sh}" stroke-width="22" stroke-opacity=".45" filter="url(#b4)" clip-path="url(#btns)"/><clipPath id="btns"><path d="M20,0H222V146C182,168 152,172 121,170C90,172 58,168 20,146Z"/></clipPath>
+<path d="M56,108C58,72 72,52 98,45" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/><path d="M144,45C156,47 166,52 173,60" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+<path d="M121,24V170" stroke="${INK}" stroke-width="7"/><path d="${cut}" fill="none" stroke="${INK}" stroke-width="8"/><path d="${cut}" transform="translate(0,7.500)" fill="none" stroke="#d9c4ff" stroke-width="2.800" stroke-opacity=".85" clip-path="url(#mid)"/><clipPath id="mid"><path d="M50,140H194V200H50Z"/></clipPath></g>
+<path d="${d}" fill="none" stroke="${INK}" stroke-width="6"/>`
+   +side('M34,186C38,176 43,172 46,175C53,183 56,193 56.500,204C56.500,208 54,210 50,210L36,211C32,211 31,197 34,186Z')+side('M32,219C32,216 34,215 37,215L52,214C56,214 57.500,216 58,220C59,232 60,240 62,249C63,253 60,255 57,254C48,251 41,247 36,240C33,235 32,226 32,219Z')
+   +`<rect x="103" y="62" width="36" height="70" rx="18" fill="${INK}"/><rect x="107" y="66" width="28" height="62" rx="14" fill="none" stroke="url(#gold)" stroke-width="3"/><rect x="112" y="72" width="18" height="50" rx="8" fill="${LIT?'url(#hot)':'url(#wheel)'}"/>${[79,86,93,100,107,114].map(y=>`<path d="M113,${y}h16" stroke="${INK}" stroke-width="2.600"/>`).join('')}<defs>${lg('wheel',[0,'#1a1426'],[.45,'#c9bcec'],[1,'#171122'])}</defs>`
+   +star(123,258,24,INK)+star(123,256,19.500,'url(#gold)')}
+function board(){const U=46,x0=26,y0=34,k1=s=>[...s].map(c=>[c,1]),rows=[ // kBoardKeys in spartanport_eoh_menu.inl follows these rows
+ [['Esc',1],...k1('1234567890-='),['Bksp',2],0,['Ins',1],['Home',1],['PgUp',1]],
+ [['Tab',1.5],...k1('QWERTYUIOP[]'),['\\',1.5],0,['Del',1],['End',1],['PgDn',1]],
+ [['Caps',1.75],...k1("ASDFGHJKL;'"),['Enter',2.25]],
+ [['Shift',2.25],...k1('ZXCVBNM,./'),['Shift',2.75],0,['',-1],['^',1]],
+ [['Ctrl',1.25],['*',1.25],['Alt',1.25],['Space',6.25],['Alt',1.25],['*',1.25],['Menu',1.25],['Ctrl',1.25],0,['<',1],['v',1],['>',1]]];
+ const w=18.25*U+47,h=5*U+57,arrow={'^':0,'>':90,'v':180,'<':270},state=LIT?2:ask.has('used')?1:0;
+ const [top,skirt,edge,ink]=[['url(#keyD)','#1c0e4c','#8a6ae0','#a893ea'],['url(#ivory)','#9382c6','#ffffff','#170b3c'],['url(#hot)','#c98500','#fffbd0',INK]][state];
+ let k='';rows.forEach((r,j)=>{let x=x0;r.forEach(e=>{if(!e){x+=.25*U;return}const [t,s]=e;if(s<0){x+=U;return}
+  const y=y0+j*U,kw=s*U-5,kh=U-5;
+  k+=`<rect x="${x}" y="${y}" width="${kw}" height="${kh}" rx="7" fill="${skirt}" stroke="${INK}" stroke-width="3"/><path d="M${x+2},${y+kh-5}L${x+6},${y+kh-11}M${x+kw-2},${y+kh-5}L${x+kw-6},${y+kh-11}" stroke="${INK}" stroke-opacity=".5" stroke-width="1.400"/>
+<rect x="${x+4.500}" y="${y+2}" width="${kw-9}" height="${kh-12}" rx="5.500" fill="${top}"/><path d="M${x+9},${y+4.200}H${x+kw-9}" stroke="${edge}" stroke-width="2.400" stroke-linecap="round" stroke-opacity="${state?1:.55}"/>`;
+  if(t==='*')k+=star(x+kw/2,y+17,8,state?ink:'#e9b53a');
+  else if(t in arrow)k+=`<path transform="translate(${x+kw/2},${y+17}) rotate(${arrow[t]})" d="M0,-8L8.500,6H-8.500Z" fill="${ink}"/>`;
+  else k+=text(t,x+kw/2,y+(t.length===1?25.500:22.500),t.length===1?22:t.length>3&&s===1?10.800:14.500,ink);
+  x+=s*U})});
+ const o=`M22,10H${w-22}Q${w-8},10 ${w-7},24L${w-3},${h-20}Q${w-3},${h-6} ${w-18},${h-6}H18Q3,${h-6} 3,${h-20}L7,24Q8,10 22,10Z`;
+ return `<g transform="translate(6,0)"><defs>${lg('keyD',[0,'#5b3bbd'],[1,'#3a2090'])}</defs>`+solid(o,{rim:26})
+  +`<rect x="18" y="26" width="${w-36}" height="${h-46}" rx="9" fill="${INK}"/><rect x="18" y="26" width="${w-36}" height="${h-46}" rx="9" fill="none" stroke="url(#gold)" stroke-width="3"/>`+k+'</g>'}
+  const [draw, size] = {ps: [ps, 1.2], xbox: [xb, 1.2], cap: [() => cap(60, 60, 53), 1.2], mouse: [mouse, 1.5], board: [board, 1.8]}[ask.get('device')];
+  $('#heading').setAttribute('viewBox', '0 0 3840 2160');
+  $('#heading').innerHTML = defs + fade + plDef + `<g transform="scale(${size})">${draw()}</g>`;
 }
 document.title = 'ready';
 </script></body></html>

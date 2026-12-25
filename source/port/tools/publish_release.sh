@@ -34,6 +34,9 @@ zip="$work/EyesOfHeaven-PC-$tag-Windows-x64.zip"
 [[ -f $zip && -f $work/EyesOfHeaven-PC-$tag-source.zip ]] || { echo "Artifact is missing a zip." >&2; exit 1; }
 forbidden=$(unzip -Z1 "$zip" | tr '\\' '/' | grep -iE '(^|/)(eboot\.bin|sce_module|sce_sys|user)(/|$)|\.(prx|sprx|pkg|trp)$' || true)
 [[ -z $forbidden ]] || { echo "The zip holds files that must not ship:" >&2; echo "$forbidden" >&2; exit 1; }
+# The exact zip that played its matches (run.sh --zip), with the right server.txt; never another build of the same version.
+python -I "$(dirname "$0")/check_release_zip.py" "$zip" "${EOH_ZIP_CHECKS:-$(dirname "$0")/../out/zip-checks.txt}" \
+    "$(dirname "$0")/../gpu/netshim/spartanport_server_keys.h" >&2
 # No home address, key or user name in either zip (beta 5's source had one) or in the notes.
 python -I "$(dirname "$0")/check_private.py" "$zip" "$work/EyesOfHeaven-PC-$tag-source.zip" "$notes" >&2
 # The sources of exactly the DLLs in the zip, from the package list in it. No sources, no release.

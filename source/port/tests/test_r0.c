@@ -112,6 +112,7 @@ int runtime_threads_drop(uint64_t since, char *names, size_t size) { (void)since
 void runtime_threads_gate_counts(uint64_t out[4]) { out[0]=out[1]=out[2]=out[3]=0; }
 int runtime_eventflag_sleepers(void) { return 0; }
 int (*runtime_flag_wait_hook)(uint64_t id);
+void (*runtime_flag_woken_hook)(void);
 int32_t runtime_eventflag_wait(uint64_t id, uint64_t bits, uint32_t mode) { (void)id; (void)bits; (void)mode; return 0; }
 void runtime_eventflag_compare(int save) { (void)save; }
 void *runtime_thread_tls(uint64_t *size) { *size=0; return NULL; }

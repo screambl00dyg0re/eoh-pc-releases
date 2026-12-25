@@ -162,6 +162,12 @@ struct PeerTransport {
     s64 previous_echo_ping_us = 0; // spartanport
     s64 last_peer_rx_us = 0;
     s64 last_handshake_send_us = 0;
+
+    // spartanport: the address our server gave for this player (network order), 0 when it gave none.
+    u32 server_addr = 0;
+    // spartanport: when the other side asked for this connection and our game did not (yet), in
+    // NowUs() time; 0 for the ones our game wants. Only these have a time limit and a maximum number.
+    s64 asked_by_peer_us = 0;
 };
 
 struct ConnectionInfo {

@@ -51,6 +51,10 @@ u32 PeerAddrFromServer(u32 addr);
 // The address to answer a peer's packet at: its own report (mapped) unless that is private and
 // the packet came from a public address (the peer's game shares a home with the server).
 u32 PeerAddrFromPacket(u32 mapped_addr, u32 from_addr);
+// The same for a packet anyone could have sent: the address it reports counts only when the packet came
+// from there or our server gave that address for this player (server_addr, 0 = none). Otherwise the
+// sender's own, so nobody can point our packets at someone else.
+u32 PeerAddrToAnswer(u32 mapped_addr, u32 from_addr, u32 server_addr);
 
 // spartanport: players behind the same home router. The server sees them all at one public
 // address, and most routers drop packets sent to their own public address from inside, so they

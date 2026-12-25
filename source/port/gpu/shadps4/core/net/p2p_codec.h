@@ -101,6 +101,10 @@ private:
     std::shared_ptr<Keyring> keyring;
     BroadcastObserver broadcast_observer;
     std::atomic<int> reported_broadcasts{0};
+    // spartanport: how the game's packets from players with a key arrive. Plain ones are still accepted;
+    // before they are refused, real matches must show that the game never sends any (review 2026-12-23).
+    void CountProtection(const Endpoint& from, bool plain, bool reset);
+    std::atomic<u64> plain_packets{0}, plain_resets{0}, protected_packets{0};
     std::mutex pseudo_mutex;
     std::map<Endpoint, PseudoHeader> pseudo_cache;
 };

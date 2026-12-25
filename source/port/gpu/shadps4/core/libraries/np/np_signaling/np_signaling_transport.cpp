@@ -118,6 +118,11 @@ u32 PeerAddrFromPacket(u32 mapped_addr, u32 from_addr) {
     return mapped_addr;
 }
 
+u32 PeerAddrToAnswer(u32 mapped_addr, u32 from_addr, u32 server_addr) {
+    const u32 addr = PeerAddrFromPacket(mapped_addr, from_addr);
+    return addr == from_addr || (server_addr != 0 && addr == server_addr) ? addr : from_addr;
+}
+
 void SetSelfExternalAddr(u32 addr) {
     g_self_ext_addr.store(addr);
 }

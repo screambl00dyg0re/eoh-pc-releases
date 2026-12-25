@@ -8,6 +8,7 @@
 #include <vk_mem_alloc.h>
 #include "spartanport_settings.h"
 #include "spartanport_toggles.h"
+#include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -52,6 +53,10 @@ bool CreateBuffer(const Instance& instance, vk::DeviceSize size, bool host, vk::
 
 ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
+    // Said before any shader is made or read from disk, with motion on or off.
+    Shader::MotionVectors::pushed =
+        instance.GetPhysicalDevice().getProperties().limits.maxPushConstantsSize >=
+        sizeof(Shader::PushData);
     // Pipeline selection limits the extra attachment and vertex stores to likely
     // animated draws. A setting or environment override can still disable the path.
     // DLSS and FSR (Eyes of Heaven, vk_dlss.h) always take it: without the characters' motion

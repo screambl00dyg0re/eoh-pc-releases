@@ -4,16 +4,23 @@
 #include "../src/runtime_pad.c"
 #include "../src/pad_defaults.h"
 
-int spartanportgpu_overlay_captures_input(void) { return 0; }
+static int menu_open;
+int spartanportgpu_overlay_captures_input(void) { return menu_open; }
 int spartanportgpu_vibration_percent(void) { return 100; }
 int spartanportgpu_mouse_prompt_distance(void) { return 48; }
 static int pause_keys;
 void spartanportgpu_mouse_pause_key(void) { ++pause_keys; }
 static int aim_style;
+static int camera_speed;
+int spartanportgpu_mouse_camera(void) { return camera_speed; }
 int spartanportgpu_mouse_aim_style(void) { return aim_style; }
 static int aim_sensitivity=100;
 int spartanportgpu_mouse_aim_sensitivity(void) { return aim_sensitivity; }
 void spartanportgpu_engine_fps_cycle(void) {}
+void spartanportgpu_engine_fps_cap(int fps) { (void)fps; }
+void spartanportgpu_engine_fps_cap_qte(unsigned kinds, int type) { (void)kinds; (void)type; }
+void spartanportgpu_engine_fps_cap_held(unsigned kinds) { (void)kinds; }
+int runtime_file_cronos(void) { return 0; }
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size) { (void)address; (void)size; return 0; }
 static unsigned maps_version=1;
 static const char *pad_spec="", *key_spec="";
@@ -27,10 +34,240 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
 }
 
 /* PS4 buttons a host source presses in `map`. */
-static uint32_t pressed_by(const ButtonMap *map, int source) {
-    uint32_t ps=0;
+static uint64_t pressed_by(const ButtonMap *map, int source) {
+    uint64_t ps=0;
     for (size_t i=0;i<map->count;++i) if (map->entries[i].source==source) ps|=map->entries[i].ps;
     return ps;
+}
+
+/* Eyes of Heaven's keys: one read of the actions, 16 ms after the last. */
+static uint64_t act_time=9000000;
+static uint32_t act_read(uint32_t buttons, uint32_t wanted, PadData *out) {
+    PadData d={0};
+    d.left_x=d.left_y=d.right_x=d.right_y=128;
+    d.timestamp=(act_time+=16000);
+    d.buttons=buttons;
+    if (buttons & BTN_L2) d.l2=255;
+    if (buttons & BTN_R2) d.r2=255;
+    apply_actions(&d,wanted);
+    if (out) *out=d;
+    return d.buttons;
+}
+static void test_actions(void) {
+    const uint32_t one=1u<<ACT_SKILL_2, two=1u<<ACT_SKILL_1, ex=1u<<ACT_EX_1, flash=1u<<ACT_FLASH_BURST;
+    PadData d;
+    reset_actions();
+    /* L1 and Square in the very first read, held as long as the key; a tap lasts ACT_MIN_US. */
+    assert(act_read(0,one,NULL)==(BTN_L1|BTN_SQUARE) && act_read(0,one,NULL)==(BTN_L1|BTN_SQUARE));
+    for (int i=0;i<10;++i) assert(act_read(0,one,NULL)==(BTN_L1|BTN_SQUARE));
+    assert(act_read(0,0,NULL)==0);
+    assert(act_read(0,one,NULL)==(BTN_L1|BTN_SQUARE) && act_read(0,0,NULL)==(BTN_L1|BTN_SQUARE)); /* 16 ms after the press */
+    assert(act_read(0,0,NULL)==(BTN_L1|BTN_SQUARE) && act_read(0,0,NULL)==(BTN_L1|BTN_SQUARE) && act_read(0,0,NULL)==0);
+    /* The attack is held already: Square goes up for a moment, with L1 down, then the skill comes. */
+    assert(act_read(BTN_SQUARE,0,NULL)==BTN_SQUARE);
+    assert(act_read(BTN_SQUARE,one,NULL)==BTN_L1 && act_read(BTN_SQUARE,one,NULL)==BTN_L1 && act_read(BTN_SQUARE,one,NULL)==BTN_L1);
+    assert(act_read(BTN_SQUARE,one,NULL)==(BTN_L1|BTN_SQUARE));
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* A click while a skill key is down would be skill 2: it waits, and is an attack once the key is up. */
+    assert(act_read(0,two,NULL)==(BTN_L1|BTN_TRIANGLE));
+    for (int i=0;i<5;++i) assert(act_read(BTN_SQUARE,two,NULL)==(BTN_L1|BTN_TRIANGLE));
+    assert(act_read(BTN_SQUARE,0,NULL)==BTN_SQUARE);
+    act_read(0,0,NULL);
+    /* Guarding all along: the guard stays. */
+    act_read(BTN_R2,0,NULL);
+    assert(act_read(BTN_R2,two,&d)==(BTN_L1|BTN_TRIANGLE|BTN_R2) && d.r2==255);
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* The controller's own L1: as on a controller, a click with it is skill 2. */
+    act_read(BTN_L1,0,NULL);
+    act_read(BTN_L1,two,NULL);
+    assert(act_read(BTN_L1|BTN_SQUARE,two,NULL)==(BTN_L1|BTN_TRIANGLE|BTN_SQUARE));
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* Rolling from 2 to 1: the last one counts, and L1 never goes up between them. */
+    act_read(0,one,NULL);
+    assert(act_read(0,one|two,NULL)==(BTN_L1|BTN_TRIANGLE) && act_read(0,two,NULL)==(BTN_L1|BTN_TRIANGLE));
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* The attack held, 2, then 1 while the attack is up for 2: it stays up, or it would be skill 2 after all. */
+    act_read(BTN_SQUARE,0,NULL);
+    assert(act_read(BTN_SQUARE,one,NULL)==BTN_L1);
+    for (int i=0;i<6;++i) assert(act_read(BTN_SQUARE,two,NULL)==(BTN_L1|BTN_TRIANGLE));
+    assert(act_read(BTN_SQUARE,0,NULL)==BTN_SQUARE);
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* A button that waits for a skill key comes out when a key without L1 follows. */
+    act_read(0,two,NULL);
+    assert(act_read(BTN_CIRCLE,two,NULL)==(BTN_L1|BTN_TRIANGLE));
+    assert(act_read(BTN_CIRCLE,flash,NULL)==(BTN_L2|BTN_R2|BTN_CIRCLE));
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* Triggers move with their buttons. EX during a dash: L2 up first, then newly pressed. */
+    assert(act_read(0,ex,&d)==(BTN_L1|BTN_L2) && d.l2==255 && d.r2==0);
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    act_read(BTN_L2,0,NULL);
+    assert(act_read(BTN_L2,ex,&d)==BTN_L1 && d.l2==0);
+    act_read(BTN_L2,ex,NULL); act_read(BTN_L2,ex,NULL);
+    assert(act_read(BTN_L2,ex,&d)==(BTN_L1|BTN_L2) && d.l2==255);
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* Flash Burst out of a dash needs no gap: R2 is new. */
+    act_read(BTN_L2,0,NULL);
+    assert(act_read(BTN_L2,flash,&d)==(BTN_L2|BTN_R2) && d.l2==255 && d.r2==255);
+    for (int i=0;i<5;++i) act_read(0,0,NULL);
+    /* Second keys, and the next target by the right stick, but never while the free camera would turn. */
+    assert(act_read(0,1u<<ACT_LOCK_ON,NULL)==BTN_R3 && act_read(0,1u<<ACT_MENU_YES,NULL)==BTN_CROSS);
+    assert(act_read(0,1u<<ACT_MENU_BACK,NULL)==BTN_CIRCLE);
+    camera_seen=0;
+    act_read(0,1u<<ACT_NEXT_TARGET,&d); assert(d.right_x==255 && !d.buttons);
+    act_read(0,1u<<ACT_PREV_TARGET,&d); assert(d.right_x==0);
+    camera_seen=act_time;
+    act_read(0,1u<<ACT_NEXT_TARGET,&d); assert(d.right_x==128);
+    camera_seen=0;
+    reset_actions();
+}
+/* Moves the mouse `px` in steps of `each` per read and lets it rest: how far the game would turn the camera sideways,
+ * with its rules (0.3 at least, 5 degrees per update at full tilt). */
+static float turned(int px, int each, int step_us, float side, int *most) {
+    SDL_Event move={0};
+    move.type=SDL_EVENT_MOUSE_MOTION;
+    PadData d={0};
+    float sum=0;
+    *most=0;
+    for (int i=0, left=px;i<400;++i) {
+        const int now=abs(left)<abs(each) ? left : each;
+        left-=now;
+        move.motion.xrel=(float)now;
+        if (now) mouse_watch(NULL,&move);
+        d.right_x=d.right_y=128; d.timestamp=(act_time+=step_us); d.buttons=0;
+        camera_seen=d.timestamp-1000;
+        apply_mouse_aim(&d);
+        const float tilt=(float)(d.right_x-128)/127;
+        if (tilt!=0) { assert(fabsf(tilt)>=0.3f); if (left==0 && now==0) ++*most; }
+        sum+=tilt*side;
+        assert(d.right_y==128);
+    }
+    return sum;
+}
+static void test_mouse_camera(void) {
+    int after;
+    camera_speed=100;
+    camera_side=5.0f; camera_up=3.0f; camera_owed.x=camera_owed.y=0; camera_owed.wait=0;
+    /* The same distance turns the same angle, at 30 and at 60 updates per second, slowly and fast. */
+    const float a=turned(1000,20,33333,5.0f,&after), b=(camera_owed.x=0, turned(1000,10,16667,5.0f,&after));
+    const float c=(camera_owed.x=0, turned(1000,3,33333,5.0f,&after));
+    assert(fabsf(a-60)<2.0f && fabsf(b-60)<2.0f && fabsf(c-60)<2.0f);
+    camera_owed.x=0;
+    assert(fabsf(turned(-1000,-20,33333,5.0f,&after)+60)<2.0f);
+    /* Half the turn per update (exploration at 60 FPS): still the same angle. */
+    camera_side=2.5f; camera_owed.x=0;
+    assert(fabsf(turned(1000,10,16667,2.5f,&after)-60)<2.0f);
+    camera_side=5.0f; camera_owed.x=0;
+    /* A flick is paid out for a few updates at most, then the camera stands. */
+    turned(5000,5000,33333,5.0f,&after);
+    assert(after<=4);
+    camera_owed.x=0;
+    /* And it turns as far where 60 FPS halves the updates. */
+    const float flick=turned(5000,5000,33333,5.0f,&after);
+    camera_side=2.5f; camera_owed.x=0;
+    assert(fabsf(turned(5000,5000,16667,2.5f,&after)-flick)<1.0f);
+    camera_side=5.0f; camera_owed.x=0;
+    /* Twice the speed turns twice as far. */
+    camera_speed=200;
+    assert(fabsf(turned(500,10,33333,5.0f,&after)-60)<2.0f);
+    camera_speed=100; camera_owed.x=0;
+    /* Diagonal: together never more than full tilt. */
+    SDL_Event move={0};
+    move.type=SDL_EVENT_MOUSE_MOTION; move.motion.xrel=300; move.motion.yrel=-300;
+    PadData d={0};
+    d.right_x=d.right_y=128; d.timestamp=(act_time+=33333); camera_seen=d.timestamp;
+    mouse_watch(NULL,&move);
+    apply_mouse_aim(&d);
+    const float x=(float)(d.right_x-128)/127, y=(float)(d.right_y-128)/127;
+    assert(x>0.6f && y<-0.6f && sqrtf(x*x+y*y)<1.02f);
+    /* Locked on, in a cutscene or a menu (no free camera): the stick stays, and nothing is saved up. */
+    d.right_x=d.right_y=128; d.timestamp=(act_time+=1000000);
+    mouse_watch(NULL,&move);
+    apply_mouse_aim(&d);
+    assert(d.right_x==128 && d.right_y==128 && camera_owed.x==0 && camera_owed.y==0);
+    /* The lock-on press holds the mouse off for a moment, so it cannot pick another target. */
+    d.buttons=BTN_R3; d.timestamp=(act_time+=33333); camera_seen=d.timestamp;
+    mouse_watch(NULL,&move);
+    apply_mouse_aim(&d);
+    assert(d.right_x==128);
+    /* A controller's stick in use wins. */
+    d.buttons=0; d.right_x=200; d.timestamp=(act_time+=1000000); camera_seen=d.timestamp;
+    mouse_watch(NULL,&move);
+    apply_mouse_aim(&d);
+    assert(d.right_x==200 && d.right_y==128);
+    /* The menu drops what is owed, and a trigger held while it closes stays hidden with its pressure. */
+    camera_owed.x=9; camera_owed.y=-9; menu_open=1;
+    sample(&d);
+    assert(camera_owed.x==0 && camera_owed.y==0 && hold_after_capture);
+    menu_open=0;
+    runtime_pad_autopilot(BTN_L2|BTN_R2,NULL);
+    sample(&d);
+    assert(!d.buttons && !d.l2 && !d.r2 && hold_after_capture);
+    runtime_pad_autopilot(0,NULL);
+    sample(&d);
+    assert(!hold_after_capture);
+    /* The mouse over a game window without the focus does nothing; losing the focus drops what was moved. */
+    mouse_watch(NULL,&move);
+    assert(SDL_GetAtomicInt(&mouse_motion[0])!=0);
+    SDL_Event lost={0};
+    lost.type=SDL_EVENT_WINDOW_FOCUS_LOST;
+    mouse_watch(NULL,&lost);
+    assert(SDL_GetAtomicInt(&mouse_motion[0])==0 && SDL_GetAtomicInt(&mouse_motion[1])==0);
+    assert(SDL_Init(SDL_INIT_VIDEO));
+    SDL_Window *window=SDL_CreateWindow("test",64,64,SDL_WINDOW_HIDDEN);
+    assert(window);
+    move.motion.windowID=SDL_GetWindowID(window);
+    mouse_watch(NULL,&move);
+    assert(SDL_GetAtomicInt(&mouse_motion[0])==0);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    camera_seen=0; camera_speed=0;
+}
+/* The ready-made layouts: every entry is known, nothing has two jobs, every PS4 button and action has a key. */
+static void test_layouts(void) {
+    for (int layout=0;layout<KEY_LAYOUT_COUNT;++layout) {
+        ButtonMap map=key_map;
+        int entries=0;
+        for (const char *c=key_layouts[layout];*c;++c) entries+=*c=='=';
+        assert(apply_button_map(&map,key_layouts[layout],true)==entries);
+        assert(map.count<sizeof(map.entries)/sizeof(*map.entries)-4);
+        for (size_t i=0;i<map.count;++i) for (size_t k=i+1;k<map.count;++k)
+            assert(map.entries[i].source!=map.entries[k].source && map.entries[i].ps!=map.entries[k].ps);
+        uint64_t all=0;
+        for (size_t i=0;i<map.count;++i) all|=map.entries[i].ps;
+        const uint64_t play=BTN_CROSS|BTN_CIRCLE|BTN_SQUARE|BTN_TRIANGLE|BTN_L1|BTN_R1|BTN_L2|BTN_R2|BTN_L3|BTN_R3|
+            BTN_OPTIONS|BTN_UP|BTN_DOWN|BTN_LEFT|BTN_RIGHT|CLICK_RIGHT|MOVE_UP|MOVE_DOWN|MOVE_LEFT|MOVE_RIGHT;
+        assert((all & play)==play);
+        if (layout!=KEY_LAYOUT_CLASSIC) for (int n=0;n<ACT_COMBOS;++n) assert(all & ACTION(n));
+    }
+    ButtonMap mouse=key_map;
+    apply_button_map(&mouse,key_layouts[KEY_LAYOUT_MOUSE],true);
+    assert(pressed_by(&mouse,SDL_SCANCODE_1)==ACTION(ACT_SKILL_1) && pressed_by(&mouse,MOUSE_LEFT)==BTN_SQUARE);
+    /* Second keys, the list of extra mouse buttons: they take no key from anybody, and a button whose own key is gone
+     * still has them. */
+    static const char side[]="+ex_1=Mouse Back,+ex_2=Mouse Forward,+ex_1=5,+ex_2=6,+r1=7,+flash_burst=8,+stage_object=-,+lock_on=Equals";
+    ButtonMap naga=mouse;
+    apply_button_map(&naga,"l1=5,flash_burst=None,ex_2=H",true);
+    assert(apply_button_map(&naga,side,true)==7); /* 5 is L1 */
+    assert(pressed_by(&naga,SDL_SCANCODE_C)==ACTION(ACT_EX_1) && pressed_by(&naga,MOUSE_BACK)==ACTION(ACT_EX_1));
+    assert(pressed_by(&naga,SDL_SCANCODE_5)==BTN_L1 && pressed_by(&naga,SDL_SCANCODE_8)==ACTION(ACT_FLASH_BURST));
+    assert(pressed_by(&naga,SDL_SCANCODE_H)==ACTION(ACT_EX_2) && pressed_by(&naga,SDL_SCANCODE_6)==ACTION(ACT_EX_2));
+    assert(pressed_by(&naga,SDL_SCANCODE_7)==BTN_R1 && pressed_by(&naga,SDL_SCANCODE_EQUALS)==ACTION(ACT_LOCK_ON));
+    assert(pressed_by(&naga,SDL_SCANCODE_MINUS)==ACTION(ACT_STAGE_OBJECT));
+    /* The largest map there can be: every action with a key, and twelve more. */
+    assert(mouse.count+12<sizeof(mouse.entries)/sizeof(*mouse.entries));
+    /* Classic is the defaults, untouched. */
+    assert(pressed_by(&key_map,SDL_SCANCODE_1)==BTN_L1 && !*key_layouts[KEY_LAYOUT_CLASSIC]);
+    /* From the key to the buttons. */
+    const ButtonMap before=key_map;
+    key_map=mouse;
+    bool keys[SDL_SCANCODE_COUNT]={0};
+    const bool wheel[2]={false,false};
+    PadData d={0};
+    host_actions=0; keys[SDL_SCANCODE_2]=true;
+    sample_keyboard(&d,keys,SDL_BUTTON_LMASK,wheel);
+    assert(d.buttons==BTN_SQUARE && host_actions==1u<<ACT_SKILL_2);
+    host_actions=0;
+    key_map=before;
 }
 
 int main(void) {
@@ -38,7 +275,7 @@ int main(void) {
      * are the maps' defaults, and every default source has its name there. */
     size_t named_keys=0, named_pads=0;
     for (size_t i=0;i<sizeof(pad_defaults)/sizeof(*pad_defaults);++i) {
-        uint32_t ps=0;
+        uint64_t ps=0;
         for (size_t n=0;n<sizeof(ps_names)/sizeof(*ps_names);++n) if (!strcmp(pad_defaults[i].button,ps_names[n].name)) ps=ps_names[n].ps;
         assert(ps && pressed_by(&key_map,key_source(pad_defaults[i].key))==ps);
         assert(!strcmp(SDL_GetScancodeName((SDL_Scancode)key_source(pad_defaults[i].key)),pad_defaults[i].key));
@@ -554,6 +791,10 @@ int main(void) {
     key_spec=""; pad_spec=""; ++maps_version;
     load_button_maps();
     assert(pressed_by(&key_map,SDL_SCANCODE_Q)==BTN_TRIANGLE && pressed_by(&pad_map,PAD_LEFT_TRIGGER)==BTN_L2);
+
+    test_layouts();
+    test_actions();
+    test_mouse_camera();
 
     puts("PASS: pad and key maps");
 }

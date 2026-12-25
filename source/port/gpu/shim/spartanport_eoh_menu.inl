@@ -120,6 +120,12 @@ bool GameLettersFit() {
 struct Picture {
     ImTextureData* texture = nullptr;
     float x = 0, y = 0, w = 0, h = 0; // on the picture's own page, in its pixels
+    ImTextureData* halves[2] = {};    // the devices, full of fine lines: also at 1/2 and 1/4 of the size
+
+    ImTextureData* Sized(float shown) const {
+        const int level = SpartanPng::HalvingFor(int(w), shown, int(std::size(halves)) + 1);
+        return level && halves[level - 1] ? halves[level - 1] : texture;
+    }
 };
 std::unordered_map<std::string, Picture> pictures;
 std::vector<std::string> wanted; // asked for while drawing: made before the next frame
@@ -139,11 +145,16 @@ void MakePicture(const std::string& name) {
         if (std::strncmp(reinterpret_cast<const char*>(pack + at), name.c_str(), 24)) continue;
         SpartanPng::Image image;
         if (!SpartanPng::DecodeRgba(pack + number(at + 24), number(at + 28), image)) return;
-        ImTextureData* tex = IM_NEW(ImTextureData)();
-        tex->Create(ImTextureFormat_RGBA32, image.width, image.height);
-        std::memcpy(tex->GetPixels(), image.rgba.data(), image.rgba.size());
-        ImGui::RegisterUserTexture(tex);
-        picture = {tex, float(int32_t(number(at + 32))), float(int32_t(number(at + 36))), float(image.width), float(image.height)};
+        const auto texture = [](const SpartanPng::Image& from) {
+            ImTextureData* tex = IM_NEW(ImTextureData)();
+            tex->Create(ImTextureFormat_RGBA32, from.width, from.height);
+            std::memcpy(tex->GetPixels(), from.rgba.data(), from.rgba.size());
+            ImGui::RegisterUserTexture(tex);
+            return tex;
+        };
+        picture = {texture(image), float(int32_t(number(at + 32))), float(int32_t(number(at + 36))), float(image.width), float(image.height)};
+        if (name.starts_with("device_"))
+            for (ImTextureData*& half : picture.halves) half = texture(image = SpartanPng::Half(image));
         return;
     }
 }
@@ -159,6 +170,7 @@ const Picture* GetPicture(const std::string& name) {
 // ---- options ----
 struct Item {
     std::string name;
+    std::string group;          // the heading above it: the first of a group of options
     const char* help = "";
     std::string note;           // a cost or a state, in the teal box
     std::string value;          // the text on the right
@@ -184,10 +196,10 @@ struct Item {
 };
 using Items = std::vector<Item>;
 
-enum Page : int { Game, PicturePage, Controls, Sound, Extras, RootCount, Buttons = RootCount, Mods, Cheats, Speed, Advanced, Trophies, Notices, Friends, PageCount };
-constexpr const char* kPageNames[PageCount] = {"Game", "Picture", "Controls", "Sound", "Extras",
-                                               "Buttons", "Mods", "Cheats", "Speed", "Advanced", "Trophies", "Notices", "Friends"};
-constexpr int kParent[PageCount] = {Game, PicturePage, Controls, Sound, Extras, Controls, Extras, Extras, Extras, Extras, Extras, Extras, Game};
+enum Page : int { Game, Practice, PicturePage, Controls, Sound, Extras, RootCount, Buttons = RootCount, Mods, Cheats, Speed, Advanced, Trophies, Notices, Friends, MousePage, PageCount };
+constexpr const char* kPageNames[PageCount] = {"Game", "Practice", "Graphics", "Controls", "Sound", "Extras",
+                                               "Buttons", "Mods", "Cheats", "Performance", "Advanced", "Trophies", "Popups", "Friends", "Mouse"};
+constexpr int kParent[PageCount] = {Game, Practice, PicturePage, Controls, Sound, Extras, Controls, Extras, Extras, Extras, Extras, Extras, Extras, Game, Controls};
 int page = Game, row = 0, parent_row = 0, column = 0;
 float bar_y = -1.0f, scroll = 0.0f; // the highlight's place, the list's
 double restart_armed_until = 0.0, unlock_armed_until = 0.0;
@@ -309,6 +321,9 @@ Item Link(const char* name, int to, const char* help) {
     };
     return item;
 }
+void Group(Items& items, size_t first, const char* name) { // the options from `first` on belong together
+    if (first < items.size()) items[first].group = Tr(name);
+}
 Item Info(const char* name, std::string value, const char* help) {
     return Item{.name = Tr(name), .help = help, .value = std::move(value)};
 }
@@ -321,13 +336,11 @@ void GamePage(Items& items) {
                       "Needs about twice the PC power of 30 FPS.");
     fps.pending = !s.eoh_60fps_forced && s.eoh_60fps != fast;
     if (s.eoh_60fps_forced)
-        fps.note = Tr(fast ? "The shortcut you used started the game at 60 FPS." : "The shortcut you used started the game at 30 FPS.");
+        fps.note = Tr(fast ? "Your shortcut started the game at 60 FPS." : "Your shortcut started the game at 30 FPS.");
     items.push_back(std::move(fps));
-    if (fast)
-        items.push_back(Toggle("Fast menus", s.eoh_fast_menus,
-                               "Menus and result screens move twice as fast. Fights and cutscenes stay the same."));
+    Group(items, 0, "General");
     if (photo_possible != SPARTAN_PHOTO_NONE) {
-        Item photo{.name = Tr("Photo Mode"), .help = "Stops the moment and lets you fly the camera around it, without gauges or text. Save the picture you like."};
+        Item photo{.name = Tr("Photo Mode"), .help = "Freezes the game and lets you fly the camera around, without gauges or text. Save the picture you like."};
         photo.note = Tr(photo_possible == SPARTAN_PHOTO_ONLINE ? "Photo Mode is for offline play only."
                         : photo_possible == SPARTAN_PHOTO_NO_SCENE ? "Photo Mode works in fights, cutscenes and while exploring."
                                                                    : "F10 opens it too.");
@@ -342,22 +355,34 @@ void GamePage(Items& items) {
         };
         items.push_back(std::move(photo));
     }
+    if (fast)
+        items.push_back(Toggle("Fast menus", s.eoh_fast_menus,
+                               "Menus and result screens move twice as fast. Fights and cutscenes stay the same."));
+    if (s.eoh_cheats_supported)
+        items.push_back(Toggle("Skip intro logos", s.eoh_skip_logos,
+                               "Skips the company logos when the game starts."));
+    items.push_back(Toggle("Pause while menu is open", s.pause_game, "Pauses the game while you use this menu. Online matches never pause."));
+    items.push_back(Slide("Message size", s.menu_size, 75, 150, 5,
+                          "The size of pop-ups, the trophy list and the performance display."));
+
+    size_t from = items.size();
     if (friend_functions.list) { // started with Play Online
         items.push_back(Link("Friends", Friends, "Add players, answer requests and see who is online."));
         if (fast)
-            items.push_back(Toggle("60 FPS players only", s.eoh_online_60_only, "Leaves online rooms where someone plays at 30 FPS.",
-                                   "Off: everyone in such a room plays at 30 FPS."));
+            items.push_back(Toggle("60 FPS rooms only", s.eoh_online_60_only, "Leaves online rooms where someone plays at 30 FPS.",
+                                   "When off, everyone in such a room plays at 30 FPS."));
     }
     if (s.eoh_cheats_supported)
-        items.push_back(Toggle("Skip opening logos", s.eoh_skip_logos,
-                               "Goes straight to the save notice when the game starts."));
-    items.push_back(Toggle("Pause while this is open", s.pause_game, "The game waits while you use this menu."));
+        items.push_back(Toggle("Discord status", s.eoh_discord, "Shows friends on Discord what you are playing.",
+                               "Needs Discord open on this PC."));
+    Group(items, from, "Online");
 
+    from = items.size();
     if (s.eoh_60fps_applied != -1) { // Eyes of Heaven only
         static const char* languages[SpartanSettings::EohGameLanguageCount];
         for (int i = 0; i < SpartanSettings::EohGameLanguageCount; ++i) languages[i] = SpartanSettings::EohGameLanguages[i].name;
         Item game = Choose("Game language", s.eoh_game_language, languages, nullptr, SpartanSettings::EohGameLanguageCount,
-                           "The language of the game's texts. The voices stay Japanese.");
+                           "The language of the game's text. The voices stay Japanese.");
         const int next = SpartanSettings::EohGameLanguage();
         if (s.eoh_game_language == 0) {
             for (const SpartanSettings::EohLanguage& language : SpartanSettings::EohGameLanguages)
@@ -394,11 +419,7 @@ void GamePage(Items& items) {
     language.change = [change = language.change, then_apply](int d) { change(d); then_apply(); };
     language.reset = [reset = language.reset, then_apply] { reset(); then_apply(); };
     items.push_back(std::move(language));
-    items.push_back(Slide("Notice size", s.menu_size, 75, 150, 5,
-                          "The size of the trophy list, messages and speed display."));
-    if (s.eoh_cheats_supported)
-        items.push_back(Toggle("Discord status", s.eoh_discord, "Shows friends on Discord what you are playing.",
-                               "Needs Discord open on this PC."));
+    Group(items, from, "Language");
 }
 
 // Game > Friends (online play only): the friends, the requests both ways and the players met in rooms, from the
@@ -529,7 +550,7 @@ void FriendsPage(Items& items) {
         const char *state, *help, *action;
     } kKinds[] = {{"Offline", "Your friend. Friends come first when you invite someone to your room.", "Remove"},
                   {"Online now", "Your friend. Friends come first when you invite someone to your room.", "Remove"},
-                  {"Wants to be friends", "Accept and you two are friends.", "Accept"},
+                  {"Wants to be friends", "Accept to become friends.", "Accept"},
                   {"Waiting for them", "You become friends when they add you too.", "Cancel request"},
                   {"Played together", "You met online. Add them to see when they are online.", "Add"}};
     for (int i = 0; i < count; ++i) {
@@ -582,8 +603,8 @@ void PictureItems(Items& items) {
     const int size = std::clamp(s.eoh_render_size.load(), 0, EohRenderSizeCount - 1);
     // The help pictures start at 1080p; the smaller sizes show that one.
     const std::string picture = "size_" + std::to_string(std::max(size - own, 0));
-    Item quality{.name = Tr("Quality"), .help = "Sets the picture size, edge smoothing and texture detail together.",
-                 .note = Tr(preset == 0 ? "The lightest choice, at 30 FPS." : "Too slow? Go down one step."), .value = Tr(preset_names[preset]),
+    Item quality{.name = Tr("Preset"), .help = "Sets the three options below together.",
+                 .note = Tr(preset == 0 ? "The fastest option, at 30 FPS." : "Too slow? Go down one step."), .value = Tr(preset_names[preset]),
                  .picture = picture};
     quality.pick = [presets, preset](int to) {
         const Preset& p = presets[size_t(to)];
@@ -602,24 +623,23 @@ void PictureItems(Items& items) {
     if (s.eoh_render_width_applied > 0) {
         static const char* const sizes[] = {"720p", "900p", "1080p", "1440p", "4K", "5K"};
         static_assert(std::size(sizes) == EohRenderSizeCount);
-        Item item = Choose("Picture size", s.eoh_render_size, sizes, nullptr, EohRenderSizeCount,
-                           "How finely the game is drawn. It can be larger than your screen for smoother edges.",
-                           "The biggest effect on speed.");
+        Item item = Choose("Resolution", s.eoh_render_size, sizes, nullptr, EohRenderSizeCount,
+                           "How sharp the game looks. Has the biggest effect on performance.");
         item.picture = picture;
         item.pending = !s.eoh_render_size_forced && (EohRenderSizes[size].width != s.eoh_render_width_applied ||
                                                      EohRenderSizes[size].height != s.eoh_render_height_applied);
-        if (s.eoh_render_size_forced) item.note = Tr("The shortcut you used chose the size for now.");
+        if (s.eoh_render_size_forced) item.note = Tr("Your shortcut chose the resolution for now.");
         items.push_back(std::move(item));
     }
     static const char* const smoothing[] = {"Off", "DLSS", "FSR 3.1", "FSR 4", "SMAA", "FXAA"};
     static const int smoothing_values[] = {EohAaOff, EohAaDlss, EohAaFsr3, EohAaFsr4, EohAaSmaa, EohAaFxaa};
     const int aa = s.eoh_aa;
-    Item edges = Choose("Edge smoothing", s.eoh_aa, smoothing, smoothing_values, EohAaCount,
-                        "Removes jagged edges. DLSS looks best on GeForce RTX cards; SMAA suits every card.",
+    Item edges = Choose("Anti-aliasing", s.eoh_aa, smoothing, smoothing_values, EohAaCount,
+                        "Smooths jagged edges. DLSS looks best on GeForce RTX cards. SMAA works well on every card.",
                         aa == EohAaDlss && status == Values::DlssUnsupported    ? "DLSS needs a GeForce RTX card."
                         : aa == EohAaDlss && status == Values::DlssMissingFiles ? "The DLSS files are missing."
                         : aa == EohAaFsr4 ? "Needs a new graphics card. Others use FSR 3.1."
-                        : aa == EohAaFxaa ? "The lightest choice. A little softer."
+                        : aa == EohAaFxaa ? "The fastest option, but a little softer."
                                           : "");
     edges.change = [change = edges.change](int d) {
         change(d);
@@ -631,24 +651,27 @@ void PictureItems(Items& items) {
     items.push_back(std::move(edges));
 
     static const char* const filters[] = {"Game default", "2x", "4x", "8x", "16x"};
-    Item filter = Choose("Texture detail", s.anisotropy, filters, G::Anisotropies.data(), int(G::Anisotropies.size()),
+    Item filter = Choose("Texture filtering", s.anisotropy, filters, G::Anisotropies.data(), int(G::Anisotropies.size()),
                          "Keeps floors and walls sharp in the distance.", "Costs almost nothing on most cards.");
     filter.pending = s.anisotropy != s.startup_anisotropy;
     items.push_back(std::move(filter));
+    Group(items, 0, "Quality");
+
+    size_t from = items.size();
 
     static const char* const blurs[] = {"Full", "Reduced", "Off"};
     static const int blur_values[] = {EohBlurFull, EohBlurReduced, EohBlurOff};
-    Item blur = Choose("Motion blur", s.eoh_motion_blur, blurs, blur_values, 3, "Blurs fast movement. Full is as on PS4.");
+    Item blur = Choose("Motion blur", s.eoh_motion_blur, blurs, blur_values, 3, "Blurs fast movement. Full matches the PS4 version.");
     blur.picture = "blur_" + std::to_string(std::clamp(s.eoh_motion_blur.load(), 0, 2));
     blur.pending = s.eoh_motion_blur != s.startup_eoh_motion_blur;
     items.push_back(std::move(blur));
-    Item depth = Toggle("Background blur", s.depth_of_field, "Softens what is behind the fighters, as on PS4.");
+    Item depth = Toggle("Depth of field", s.depth_of_field, "Blurs the background behind the fighters, as on PS4.");
     depth.picture = s.depth_of_field ? "dof_1" : "dof_0";
     items.push_back(std::move(depth));
 
     // One slider for the sharpening (RCAS): 0% is off.
     const int strength = s.rcas ? s.rcas_strength.load() : 0;
-    Item sharpen{.name = Tr("Sharpening"), .help = "Makes the finished picture crisper. 0% turns it off.",
+    Item sharpen{.name = Tr("Sharpening"), .help = "Makes the picture crisper. 0% turns it off.",
                  .value = std::to_string(strength) + "%", .bar = float(strength) / 100.0f};
     sharpen.usual = DefaultOf(s.rcas) ? float(DefaultOf(s.rcas_strength)) / 100.0f : 0.0f;
     if (s.rcas && !s.rcas_applied && s.image_width > 0) sharpen.note = Tr("No effect at this window size.");
@@ -667,10 +690,13 @@ void PictureItems(Items& items) {
         Store(s.rcas_strength, DefaultOf(s.rcas_strength), true);
     };
     items.push_back(std::move(sharpen));
+    Group(items, from, "Effects");
 
-    static const char* const modes[] = {"Window", "Borderless", "Full screen"};
+    from = items.size();
+
+    static const char* const modes[] = {"Windowed", "Borderless", "Fullscreen"};
     static_assert(std::size(modes) == size_t(G::DisplayModeCount));
-    items.push_back(Choose("Screen", s.display_mode, modes, nullptr, G::DisplayModeCount,
+    items.push_back(Choose("Display mode", s.display_mode, modes, nullptr, G::DisplayModeCount,
                            "Borderless fills the screen and lets you switch programs quickly."));
     static const std::vector<std::string> window_sizes = [] {
         std::vector<std::string> list;
@@ -686,66 +712,84 @@ void PictureItems(Items& items) {
         return list;
     }();
     Item window = Choose("Window size", s.render_resolution, window_labels.data(), nullptr, int(window_labels.size()),
-                         "The size the window opens at. Picture size sets how sharp the game is.");
+                         "The size of the window when the game starts. Resolution sets how sharp the game looks.");
     window.pending = s.render_resolution != s.startup_render_resolution;
     items.push_back(std::move(window));
-    items.push_back(Toggle("VSync", s.vsync, "Stops the picture tearing.", "Adds a little input delay."));
+    items.push_back(Toggle("VSync", s.vsync, "Prevents screen tearing.", "Adds a little input delay."));
     static const char* const limits[] = {"30", "60", "100", "120", "144", "180", "240", "Unlimited"};
     static_assert(std::size(limits) == G::FpsLimits.size());
     items.push_back(Choose("Frame rate limit", s.fps_limit, limits, G::FpsLimits.data(), int(G::FpsLimits.size()),
                            "The most frames shown each second. The game itself runs at 30 or 60."));
+    Group(items, from, "Display");
 }
 
+int vibration_row = -1, confirm_row = -1; // on the Controls page; the picture of the controller shows what they do
 void ControlsPage(Items& items) {
     auto& s = SpartanSettings::Get();
-    items.push_back(Link("Change buttons", Buttons, "Choose the button or key for every action."));
-    items.push_back(Slide("Vibration", s.vibration, 0, 100, 10, "How strongly the controller shakes."));
+    items.push_back(Link("Button mapping", Buttons, "Choose the key or button for each action."));
+    items.push_back(Link("Mouse", MousePage, "Camera speed, and an action for up to 12 buttons of your mouse."));
     static const char* const playstation[] = {"Cross", "Circle"};
     static const char* const xbox[] = {"A", "B"};
+    confirm_row = int(items.size());
     items.push_back(Choose("Confirm button", s.menu_confirm_swap, Xbox() ? xbox : playstation, nullptr, 2,
-                           "The button that says yes in save lists and in this menu. The other one goes back."));
-    items.push_back(Toggle("Keep mouse in window", s.mouse_lock, "The mouse stays in the game while you play."));
+                           "The button that confirms in this menu and in save lists. The other one goes back."));
+    vibration_row = int(items.size());
+    items.push_back(Slide("Vibration", s.vibration, 0, 100, 10, "How strongly the controller shakes."));
+    static const char* const layouts[] = {"Mouse and keyboard", "Keyboard only", "Classic"};
+    static const int layout_values[] = {KEY_LAYOUT_MOUSE, KEY_LAYOUT_KEYBOARD, KEY_LAYOUT_CLASSIC};
+    Item keys = Choose("Keyboard layout", s.key_layout, layouts, layout_values, 3,
+                       "The first two give every skill its own key. Classic copies the controller's buttons.",
+                       "Keys you changed yourself go back to their defaults.");
+    const auto chosen = [](auto store) { // keys moved for one layout mean nothing in another
+        return [store](auto... way) {
+            const int before = SpartanSettings::Get().key_layout;
+            store(way...);
+            if (SpartanSettings::Get().key_layout == before) return;
+            SpartanSettings::ButtonMaps maps = SpartanSettings::GetButtonMaps();
+            maps.keys.clear();
+            maps.mouse.clear();
+            SpartanSettings::SetButtonMaps(maps);
+        };
+    };
+    keys.change = chosen(keys.change);
+    keys.reset = chosen(keys.reset);
+    items.push_back(std::move(keys));
 }
 
 void SoundPage(Items& items) {
     auto& s = SpartanSettings::Get();
     items.push_back(Slide("Volume", s.master_volume, SpartanSettings::MasterVolumeMin, SpartanSettings::MasterVolumeMax, 5,
-                          "The volume of the whole game. 100% is the game's own."));
+                          "The volume of the whole game. 100% is the original level."));
     static const char* const speakers[] = {"Automatic", "Stereo", "5.1", "7.1"};
     static_assert(std::size(speakers) == size_t(SpartanSettings::AudioChannelsCount));
     Item item = Choose("Speakers", s.audio_channels, speakers, nullptr, SpartanSettings::AudioChannelsCount,
-                       "Automatic follows your sound device.", "Used from the next start.");
+                       "Automatic matches your sound device.", "Takes effect after a restart.");
     items.push_back(std::move(item));
-    items.push_back(Toggle("Menu sounds", s.eoh_menu_sounds, "The sounds this menu makes."));
+    items.push_back(Toggle("Menu sounds", s.eoh_menu_sounds, "The sounds you hear in this menu."));
 }
 
 void ExtrasPage(Items& items) {
     auto& s = SpartanSettings::Get();
     if (trophy_ready) {
-        Item trophies = Link("Trophies", Trophies, "The trophies you have and the ones left to earn.");
+        Item trophies = Link("Trophies", Trophies, "See the trophies you have and the ones left to earn.");
         const auto have = std::ranges::count_if(trophy_rows, [](const TrophyRow& trophy) { return TrophyUnlocked(trophy.id); });
         trophies.value = std::to_string(have) + " / " + std::to_string(trophy_rows.size());
         items.push_back(std::move(trophies));
-        items.push_back(Link("Trophy notices", Notices, "How a trophy is shown when you earn it."));
+        items.push_back(Link("Trophy pop-ups", Notices, "How a trophy appears when you earn it."));
     }
     std::string dir, loaded;
     SpartanSettings::EohMods(dir, loaded);
     const auto how_many = [](auto on) { return on ? std::string(Tr("On")) + " (" + std::to_string(on) + ")" : std::string(Tr("Off")); };
     if (!dir.empty()) {
-        Item mods = Link("Mods", Mods, "Switch your mods on or off.");
+        Item mods = Link("Mods", Mods, "Turn your mods on or off.");
         mods.value = how_many(std::ranges::count(loaded, '\n') + (!loaded.empty() && loaded.back() != '\n')); // those this start loaded
         items.push_back(std::move(mods));
     }
-    if (s.eoh_cheats_supported) {
-        Item cheats = Link("Cheats", Cheats, "Full gauges, infinite health and a still opponent.");
-        cheats.value = how_many(int(s.eoh_full_gauge) + s.eoh_health_team + s.eoh_abilities_ready + s.eoh_full_gauge_other +
-                                s.eoh_health_other + s.eoh_cpu_still);
-        items.push_back(std::move(cheats));
-    }
-    Item speed = Link("Speed display", Speed, "Shows the frame rate and PC load in a corner.");
+    if (s.eoh_cheats_supported) items.push_back(Link("Cheats", Cheats, "Add gold or unlock everything."));
+    Item speed = Link("Performance display", Speed, "Shows the frame rate and PC load in a corner of the screen.");
     speed.value = Tr(s.show_fps ? "On" : "Off");
     items.push_back(std::move(speed));
-    items.push_back(Link("Advanced", Advanced, "Settings for finding problems. Most players never need these."));
+    items.push_back(Link("Advanced", Advanced, "Technical settings. Most players never need these."));
 }
 
 void ButtonsPage(Items& items) {
@@ -753,7 +797,7 @@ void ButtonsPage(Items& items) {
     const BindTable tables[2] = {ReadBindings(maps.keys, true), ReadBindings(maps.pad, false)};
     for (const BindRow& bind : kBindRows) {
         Item item{.name = Tr(bind.label),
-                  .help = "Press confirm, then the new key or button. If something else uses it, the two swap places."};
+                  .help = "Press confirm, then press the new key or button. If it is already used, the two swap places."};
         for (int c = 0; c < 2; ++c) {
             const bool pad = c == 1;
             const std::string source = BoundSource(tables[c], bind.button);
@@ -776,17 +820,19 @@ void ButtonsPage(Items& items) {
         };
         item.reset = [&bind] {
             const bool keyboard = column == 0;
-            if (const char* source = DefaultSource(bind.button, keyboard)) Bind(bind.button, SourceName(source, keyboard), keyboard);
+            Bind(bind.button, DefaultSource(bind.button, keyboard), keyboard);
         };
         items.push_back(std::move(item));
     }
-    Item all{.name = Tr("Reset all buttons"), .help = "Puts every key and button back as it was."};
+    Item all{.name = Tr("Reset all buttons"), .help = "Puts every key and button back to its default."};
     all.press = [] {
         SpartanSettings::SetButtonMaps({});
         dirty = true;
     };
     items.push_back(std::move(all));
 }
+
+#include "spartanport_eoh_mouse.inl"
 
 // The mods folder's .cpk files; "off" is the file renamed to .cpk.off, which the loader skips. The first five
 // that are on load, in name order.
@@ -823,7 +869,7 @@ void ModsPage(Items& items) {
                   .value = Tr(enabled ? "On" : "Off")};
         item.pending = now != will;
         if (enabled && !will) item.note = Tr("Not used: only the first five load.");
-        if (name == stuck) item.note = Tr("Could not be switched. Look in the mods folder.");
+        if (name == stuck) item.note = Tr("This mod could not be changed. Look in the mods folder.");
         item.change = [name, enabled, dir](int) {
             stuck = SpartanSettings::SwitchMod(dir, name, !enabled) ? "" : name;
             listed_at = -10.0;
@@ -841,23 +887,43 @@ void ModsPage(Items& items) {
     items.push_back(std::move(open));
 }
 
+// What helps to practice. The probe keeps every one of these off in online rooms.
+void PracticePage(Items& items) {
+    auto& s = SpartanSettings::Get();
+    if (!s.eoh_cheats_supported) {
+        items.push_back(Info("Practice", "", "Practice options do not work with this version of the game."));
+        return;
+    }
+    constexpr const char* offline = "Off in online matches.";
+    items.push_back(Toggle("Infinite health", s.eoh_health_team, "Your team never loses health.",
+                           "If you turn it on during a fight, health stays at its current level."));
+    items.push_back(Toggle("Full heat gauge", s.eoh_full_gauge, "Your team can use Dual and Great Heat Attacks at any time.", offline));
+    items.push_back(Toggle("No skill cooldowns", s.eoh_abilities_ready, "Your team's skills are ready again right away.", offline));
+    static const char* const doing[] = {"Normal", "Stand still", "Guard", "Jump"}; // EOH_DUMMY_* (src/eoh_cpu_still.h)
+    items.push_back(Choose("Partner", s.eoh_partner_still, doing, nullptr, 2,
+                           "What your computer partner does. Stand still keeps your partner out of the fight.", offline));
+    Group(items, 0, "Your team");
+    size_t from = items.size();
+    items.push_back(Toggle("Infinite health", s.eoh_health_other, "The fight never ends. Good for practicing combos.", offline));
+    items.push_back(Toggle("Full heat gauge", s.eoh_full_gauge_other, "Opponents can use Dual and Great Heat Attacks at any time.", offline));
+    items.push_back(Choose("Behavior", s.eoh_cpu_still, doing, nullptr, int(std::size(doing)),
+                           "What computer opponents do in a fight.", offline));
+    Group(items, from, "Opponents");
+    from = items.size();
+    items.push_back(Toggle("Damage numbers", s.eoh_damage_display, "Shows the damage of your team's hits and combos.", offline));
+    items.push_back(Toggle("Button display", s.eoh_button_display, "Shows the last buttons you pressed in a fight, newest on the left.", offline));
+    Group(items, from, "Information");
+}
+
 void CheatsPage(Items& items) {
     auto& s = SpartanSettings::Get();
-    items.push_back(Toggle("Full heat gauge: you", s.eoh_full_gauge, "Dual and Great Heat Attacks at any time.",
-                           "For the team on the left."));
-    items.push_back(Toggle("Infinite health: you", s.eoh_health_team, "Your team never loses health.",
-                           "Switched on in a fight, health stays as it is."));
-    items.push_back(Toggle("Abilities always ready: you", s.eoh_abilities_ready, "Your team's abilities need no waiting."));
-    items.push_back(Toggle("Full heat gauge: them", s.eoh_full_gauge_other, "Practise against Heat Attacks."));
-    items.push_back(Toggle("Infinite health: them", s.eoh_health_other, "The fight never ends. Good for practising combos."));
-    items.push_back(Toggle("Opponents stand still", s.eoh_cpu_still, "Computer opponents stop moving."));
     Item gold{.name = Tr("Add 1,000,000 gold"), .help = "Gold for the Shop, up to 99,999,999.",
-              .note = Tr("Kept when the game next saves.")};
+              .note = Tr("Stays once the game saves.")};
     if (const int now = s.eoh_gold_now; now >= 0) gold.value = std::to_string(now);
     gold.press = [] { SpartanSettings::Get().eoh_gold_presses.fetch_add(1); };
     items.push_back(std::move(gold));
     const bool armed = ImGui::GetTime() < unlock_armed_until;
-    Item unlock{.name = Tr("Unlock everything"), .help = "Every character and item becomes available. Your gold stays.",
+    Item unlock{.name = Tr("Unlock everything"), .help = "Unlocks every character and item. Your gold stays the same.",
                 .note = Tr("Cannot be undone once the game saves."), .value = armed ? Tr("Press again") : ""};
     unlock.press = [armed] {
         if (armed) SpartanSettings::Get().eoh_unlock_presses.fetch_add(1);
@@ -868,12 +934,12 @@ void CheatsPage(Items& items) {
 
 void SpeedPage(Items& items) {
     auto& s = SpartanSettings::Get();
-    items.push_back(Toggle("Show in game", s.show_fps, "Shows the lines switched on below in a corner of the screen."));
-    static const char* const names[] = {"Frame rate", "Frame time", "Edge smoothing", "Graphics card", "Processor", "Memory",
-                                        "Graphics memory"};
+    items.push_back(Toggle("Show on screen", s.show_fps, "Shows the lines you turn on below in a corner of the screen."));
+    static const char* const names[] = {"Frame rate", "Frame time", "Anti-aliasing", "Graphics card", "Processor", "Memory",
+                                        "Video memory"};
     for (unsigned i = 0; i < std::size(names); ++i) {
         const unsigned bit = 1u << i;
-        Item item{.name = Tr(names[i]), .help = "One part of the speed display.", .value = Tr(s.overlay_items & bit ? "On" : "Off")};
+        Item item{.name = Tr(names[i]), .help = "One line of the performance display.", .value = Tr(s.overlay_items & bit ? "On" : "Off")};
         item.change = [bit](int) {
             auto& s = SpartanSettings::Get();
             Store(s.overlay_items, s.overlay_items.load() ^ bit, true);
@@ -884,12 +950,15 @@ void SpeedPage(Items& items) {
         };
         items.push_back(std::move(item));
     }
+    Group(items, 1, "What to show");
+    const size_t from = items.size();
     static const char* const corners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
-    items.push_back(Choose("Corner", s.overlay_corner, corners, nullptr, 4, "Where it sits."));
+    items.push_back(Choose("Corner", s.overlay_corner, corners, nullptr, 4, "Where the display appears."));
     static const char* const layouts[] = {"One line", "One item per line"};
     items.push_back(Choose("Layout", s.overlay_layout, layouts, nullptr, 2, "Side by side or stacked."));
-    items.push_back(Slide("Text size", s.overlay_scale, 50, 300, 10, "How large its text is."));
-    items.push_back(Slide("Background", s.overlay_opacity, 0, 100, 10, "How dark the box behind it is. 0% is none."));
+    items.push_back(Slide("Text size", s.overlay_scale, 50, 300, 10, "The size of its text."));
+    items.push_back(Slide("Background", s.overlay_opacity, 0, 100, 10, "How dark the box behind it is. 0% turns it off."));
+    Group(items, from, "Appearance");
     const std::string now = OverlayText();
     for (Item& item : items) item.note = now; // what it shows with these choices
 }
@@ -899,28 +968,31 @@ void AdvancedPage(Items& items) {
     auto& s = SpartanSettings::Get();
     static const char* const queued[] = {"1", "2", "Unlimited"};
     static_assert(std::size(queued) == G::FramesQueued.size());
-    items.push_back(Choose("Frames prepared ahead", s.frames_queued, queued, G::FramesQueued.data(), int(G::FramesQueued.size()),
-                           "More is steadier but answers your buttons later."));
-    items.push_back(Toggle("Build effects in background", s.async_shaders,
-                           "Fewer stutters. A new effect may appear a moment late."));
-    Item stale = Toggle("Fast lighting data", s.stale_readback, "Much faster. Turn it off if lighting or objects look wrong.");
+    items.push_back(Choose("Frames queued", s.frames_queued, queued, G::FramesQueued.data(), int(G::FramesQueued.size()),
+                           "Higher is smoother, but adds input delay."));
+    items.push_back(Toggle("Compile shaders in background", s.async_shaders,
+                           "Reduces stutter. A new effect may appear a moment late."));
+    Item stale = Toggle("Faster lighting", s.stale_readback, "Much faster. Turn it off if lighting or objects look wrong.");
     stale.pending = s.stale_readback != s.startup_stale_readback;
     items.push_back(std::move(stale));
-    Item deferred = Toggle("Fast texture data", s.deferred_readback, "Faster. Turn it off if textures or shadows look wrong.");
+    Item deferred = Toggle("Faster textures", s.deferred_readback, "Faster. Turn it off if textures or shadows look wrong.");
     deferred.pending = s.deferred_readback != s.startup_deferred_readback;
     items.push_back(std::move(deferred));
+    Group(items, 0, "Performance");
+    const size_t from = items.size();
     const auto size = [](int w, int h) { return std::to_string(w) + " x " + std::to_string(h); };
     if (s.eoh_render_width_applied > 0)
-        items.push_back(Info("Drawn at", size(s.eoh_render_width_applied, s.eoh_render_height_applied), "The picture size running now."));
-    items.push_back(Info("Window", size(s.window_width, s.window_height), "The size of the game's window now."));
+        items.push_back(Info("Current resolution", size(s.eoh_render_width_applied, s.eoh_render_height_applied), "The resolution the game is using now."));
+    items.push_back(Info("Window", size(s.window_width, s.window_height), "The current size of the game's window."));
     const int running = std::clamp(s.eoh_aa_running.load(), 0, int(SpartanSettings::EohAaCount) - 1);
-    items.push_back(Info("Smoothing in use", Tr(SpartanSettings::EohAaLabels[running]), "The edge smoothing running now."));
+    items.push_back(Info("Current anti-aliasing", Tr(SpartanSettings::EohAaLabels[running]), "The anti-aliasing the game is using now."));
     const u32 total = background_total;
-    items.push_back(Info("Saved effects", total ? std::to_string(u64(background_done) * 100 / total) + "%" : Tr("Ready"),
-                         "Effects loaded from earlier sessions."));
+    items.push_back(Info("Shader cache", total ? std::to_string(u64(background_done) * 100 / total) + "%" : Tr("Ready"),
+                         "Shaders saved from earlier sessions."));
     const auto& elf = Common::ElfInfo::Instance();
     items.push_back(Info("Game version", std::string(elf.GameSerial()) + (elf.AppVer().empty() ? "" : " v") + std::string(elf.AppVer()),
-                         "Your copy of the game."));
+                         "The version of your copy of the game."));
+    Group(items, from, "Information");
 }
 
 std::string EarnedText(float percent) {
@@ -983,12 +1055,12 @@ void NoticesPage(Items& items) {
         };
     };
     const auto on = [](bool value) { return Tr(value ? "On" : "Off"); };
-    Item theme{.name = Tr("Style"), .help = "How an earned trophy is shown.", .value = Tr(SpartanToast::ThemeLabel(o.theme))};
+    Item theme{.name = Tr("Style"), .help = "The look of the pop-up.", .value = Tr(SpartanToast::ThemeLabel(o.theme))};
     theme.change = set([](Options& now, int d) { now.theme = Theme((int(now.theme) + d + int(Theme::Count)) % int(Theme::Count)); });
     for (int i = 0; i < int(Theme::Count); ++i) theme.choices.emplace_back(Tr(SpartanToast::ThemeLabel(Theme(i))));
     theme.chosen = int(o.theme);
     items.push_back(std::move(theme));
-    Item time{.name = Tr("Time on screen"), .help = "How long it stays.", .value = Tr("Automatic")};
+    Item time{.name = Tr("Time on screen"), .help = "How long the pop-up stays on screen.", .value = Tr("Automatic")};
     if (o.hold_seconds >= 0.05f) {
         char text[16];
         std::snprintf(text, sizeof(text), "%.1f s", o.hold_seconds);
@@ -996,11 +1068,11 @@ void NoticesPage(Items& items) {
     }
     time.change = set([](Options& now, int d) { now.hold_seconds = std::clamp(std::round(now.hold_seconds * 2.0f + float(d)) * 0.5f, 0.0f, 20.0f); });
     items.push_back(std::move(time));
-    Item sound{.name = Tr("Sound"), .help = "Plays a sound with it.", .value = on(!o.muted)};
+    Item sound{.name = Tr("Sound"), .help = "Plays a sound when you earn a trophy.", .value = on(!o.muted)};
     sound.change = set([](Options& now, int) { now.muted = !now.muted; });
     items.push_back(std::move(sound));
     if (!o.muted) {
-        Item volume{.name = Tr("Sound volume"), .help = "How loud that sound is.", .value = std::to_string(o.volume) + "%",
+        Item volume{.name = Tr("Sound volume"), .help = "How loud the trophy sound is.", .value = std::to_string(o.volume) + "%",
                     .bar = float(o.volume) / 100.0f};
         volume.change = set([](Options& now, int d) { now.volume = std::clamp(now.volume + d * 5, 0, 100); });
         volume.slide = [](float at) {
@@ -1013,26 +1085,26 @@ void NoticesPage(Items& items) {
         items.push_back(std::move(volume));
     }
     if (o.theme == Theme::CardCinematic) {
-        Item light{.name = Tr("Platinum light"), .help = "How bright the platinum's light is.",
+        Item light{.name = Tr("Platinum light"), .help = "How bright the light on the platinum pop-up is.",
                    .value = std::to_string(o.cinematic_intensity) + "%", .bar = float(o.cinematic_intensity) / 100.0f};
         light.change = set([](Options& now, int d) { now.cinematic_intensity = std::clamp(now.cinematic_intensity + d * 5, 0, 100); });
         items.push_back(std::move(light));
     }
     if (o.theme != Theme::Original) {
-        Item moving{.name = Tr("Animate the platinum"), .help = "Off shows its own picture, like the other trophies.",
+        Item moving{.name = Tr("Animate the platinum"), .help = "When off, it shows a still picture like the other trophies.",
                     .value = on(o.platinum_animation)};
         moving.change = set([](Options& now, int) { now.platinum_animation = !now.platinum_animation; });
         items.push_back(std::move(moving));
-        Item grade{.name = Tr("Show the grade"), .help = "Writes bronze, silver, gold or platinum on it.", .value = on(o.grade_label)};
+        Item grade{.name = Tr("Show the grade"), .help = "Shows bronze, silver, gold or platinum on the pop-up.", .value = on(o.grade_label)};
         grade.change = set([](Options& now, int) { now.grade_label = !now.grade_label; });
         items.push_back(std::move(grade));
     }
-    Item show{.name = Tr("Show a notice"), .help = "An example. Nothing is earned or saved.",
+    Item show{.name = Tr("Preview"), .help = "Shows an example. Nothing is earned or saved.",
               .value = GradeName(SpartanToast::Grade(notice_grade)), .action = "Show"};
     show.change = [](int d) { notice_grade = (notice_grade - 1 + d + 4) % 4 + 1; };
     show.press = [] { PreviewNotice(SpartanToast::Grade(notice_grade)); };
     items.push_back(std::move(show));
-    Item own{.name = Tr("Load your own sounds"), .help = "Your own sounds, pictures and texts go in the folder user/custom_trophy.",
+    Item own{.name = Tr("Reload custom sounds"), .help = "Your own sounds, pictures and texts go in the folder user/custom_trophy.",
              .note = std::string(Tr("Sounds:")) + " " + SpartanToast::SoundSummary() + "\n" + Tr("Pictures:") + " " + SpartanToast::PictureSummary()};
     own.press = [] { SpartanToast::ReloadSounds(); };
     items.push_back(std::move(own));
@@ -1185,13 +1257,34 @@ void Paper(float x, float y, float w, float h) {
 // ---- button prompts ----
 enum Prompt { Confirm, Back, Reset, Restart, Order, Grade };
 constexpr const char* kPromptKeys[] = {"Enter", "Esc", "R", "F5", "Tab", "G"};
-float PromptWidth(Prompt prompt) {
-    return last_input_pad ? 40.0f : std::max(40.0f, Width(kPromptKeys[prompt], 22.0f) + 20.0f);
+// The default button whose job a prompt names, and the short name of the button that has it now.
+int PromptJob(Prompt prompt) {
+    const bool swapped = SpartanSettings::Get().menu_confirm_swap != 0;
+    return prompt == Reset || prompt == Order ? SDL_GAMEPAD_BUTTON_NORTH : prompt == Restart || prompt == Grade ? SDL_GAMEPAD_BUTTON_WEST
+           : (prompt == Back) != swapped ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH;
 }
-// A controller button at x, centred on y: 0 cross, 1 circle, 2 square, 3 triangle.
-void FaceIcon(int button, float x, float y) {
+std::string SourceLabel(int source) {
+    if (source == kLeftTrigger || source == kRightTrigger) return Xbox() ? (source == kLeftTrigger ? "LT" : "RT") : source == kLeftTrigger ? "L2" : "R2";
+    switch (source) {
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return Xbox() ? "LB" : "L1";
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return Xbox() ? "RB" : "R1";
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return Xbox() ? "LS" : "L3";
+    default: break;
+    }
+    const char* const name = SDL_GetGamepadStringForButton(SDL_GamepadButton(source));
+    return name ? Tr(PadLabel(name)) : "?";
+}
+float PromptWidth(Prompt prompt) {
+    if (last_input_pad) {
+        const int source = MenuSource(PromptJob(prompt));
+        return source <= SDL_GAMEPAD_BUTTON_NORTH ? 40.0f : std::max(40.0f, Width(SourceLabel(source).c_str(), 22.0f) + 20.0f);
+    }
+    return std::max(40.0f, Width(kPromptKeys[prompt], 22.0f) + 20.0f);
+}
+// A controller button at x, centred on y: 0 cross, 1 circle, 2 square, 3 triangle. `bare`: only what is on it.
+void FaceIcon(int button, float x, float y, bool bare = false) {
     const ImVec2 c = At(x + 20, y);
-    dl->AddCircleFilled(c, 21.0f * u, Rgb(0x29262c));
+    if (!bare) dl->AddCircleFilled(c, 21.0f * u, Rgb(0x29262c));
     if (Xbox()) {
         static constexpr const char* names[] = {"A", "B", "X", "Y"};
         static constexpr unsigned colors[] = {0x8fe36a, 0xff7c74, 0x7fb0ff, 0xffd95e};
@@ -1222,8 +1315,14 @@ void PromptIcon(Prompt prompt, float x, float y) {
         Text(kPromptKeys[prompt], x + w * 0.5f, y, 22.0f, Rgb(0xffffff), 0.5f);
         return;
     }
-    const bool swapped = SpartanSettings::Get().menu_confirm_swap != 0;
-    FaceIcon(prompt == Reset || prompt == Order ? 3 : prompt == Restart || prompt == Grade ? 2 : (prompt == Back) != swapped ? 1 : 0, x, y);
+    const int source = MenuSource(PromptJob(prompt));
+    if (source <= SDL_GAMEPAD_BUTTON_NORTH) { // SDL's order is FaceIcon's: south, east, west, north
+        FaceIcon(source, x, y);
+        return;
+    }
+    const float w = PromptWidth(prompt);
+    Box(x, y - 19, w, 38, Rgb(0x29262c), 14.0f);
+    Text(SourceLabel(source).c_str(), x + w * 0.5f, y, 22.0f, Rgb(0xffffff), 0.5f);
 }
 
 bool Pressed(std::initializer_list<ImGuiKey> keys, bool repeat) {
@@ -1241,12 +1340,18 @@ int RestartsWaiting() {
 }
 
 // The list inside the main frame's paper; the value of a row, its slider bar, the Buttons page's two boxes.
-constexpr float kListX = 153.0f, kListW = 1030.0f, kRow = 60.0f, kRight = kListX + kListW - 18.0f;
+constexpr float kListX = 153.0f, kListW = 1030.0f, kRow = 54.0f, kGroup = 36.0f, kRight = kListX + kListW - 18.0f;
 constexpr float kValueW = 430.0f, kValueX = kRight - kValueW, kBarX = kValueX + 50.0f, kBarW = kValueW - 204.0f;
 constexpr float kCellsW = 580.0f, kCellsX = kRight - kCellsW, kCellStep = 295.0f, kCellW = 285.0f;
 bool Headed() { return page == Buttons || page == Trophies; }
 float ListTop() { return Headed() ? 399.0f : 355.0f; } // below the columns' names
-float ListHeight() { return Headed() ? 8.0f * kRow : 9.0f * kRow; } // whole rows
+float ListHeight() { return Headed() ? 9.0f * kRow : 10.0f * kRow; } // whole rows
+// Where row `at` starts below the list's top, its group's heading above it; for `at` = the number of rows, where they end.
+float RowTop(const Items& items, int at) {
+    float y = 0.0f;
+    for (int i = 0; i < int(items.size()) && i <= at; ++i) y += (items[size_t(i)].group.empty() ? 0.0f : kGroup) + (i < at ? kRow : 0.0f);
+    return y;
+}
 
 ImU32 Tint(const ImVec4& c, float a = 1.0f) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, c.w * a * fade)); }
 
@@ -1270,7 +1375,7 @@ void DrawItem(const Item& item, float y, bool on) {
     const ImU32 ink = on ? Rgb(0xffffff) : Rgb(0x111111);
     const bool cells = !item.cells[0].empty();
     const float end = cells ? kCellsX : item.value.empty() && item.bar < 0.0f ? kRight - 62.0f : kValueX;
-    const char* chip = Tr("after restart");
+    const char* chip = Tr("needs restart");
     const float chip_w = item.pending ? Width(chip, 21.0f) + 24.0f : 0.0f;
     const float name_w = end - kListX - 34.0f - (item.pending ? chip_w + 14.0f : 0.0f);
     Text(item.name.c_str(), kListX + 24.0f, mid, 32.0f, ink, 0.0f, name_w, on);
@@ -1357,7 +1462,7 @@ void Status(float from, float to) {
     const auto& s = SpartanSettings::Get();
     if (frame_ms_avg > 0.0f) lines[n++] = {"Frame rate", std::to_string(int(std::lround(1000.0f / frame_ms_avg))) + Tr(" FPS")};
     if (const int width = s.eoh_render_width_applied, height = s.eoh_render_height_applied; width > 0)
-        lines[n++] = {"Picture size", std::to_string(width) + " x " + std::to_string(height)};
+        lines[n++] = {"Resolution", std::to_string(width) + " x " + std::to_string(height)};
     int have = 0;
     const int total = trophy_ready ? int(trophy_rows.size()) : 0;
     if (total) {
@@ -1463,7 +1568,7 @@ void Side(const Item& item) {
     fade = whole;
 }
 
-constexpr float kTabX = 222.0f, kTabW = 168.8f, kTabStep = kTabW + 12.0f;
+constexpr float kTabX = 222.0f, kTabStep = 904.0f / float(RootCount), kTabW = kTabStep - 10.0f;
 
 void Tabs(float dt) {
     const auto shoulder = [](float x, const char* text) {
@@ -1471,8 +1576,8 @@ void Tabs(float dt) {
         Box(x + 3, 275, 56, 32, Rgb(0x1c1a1c), 11.0f);
         Text(text, x + 31, 291, 23.0f, Rgb(0xffffff), 0.5f);
     };
-    shoulder(148, !last_input_pad ? "Q" : Xbox() ? "LB" : "L1");
-    shoulder(kTabX + 5 * kTabStep, !last_input_pad ? "E" : Xbox() ? "RB" : "R1");
+    shoulder(148, !last_input_pad ? "Q" : SourceLabel(MenuSource(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)).c_str());
+    shoulder(kTabX + float(RootCount) * kTabStep, !last_input_pad ? "E" : SourceLabel(MenuSource(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)).c_str());
     for (int i = 0; i < RootCount; ++i) {
         const float x = kTabX + float(i) * kTabStep;
         Box(x, 268, kTabW, 46, Rgb(0xa8842e), 23.0f);
@@ -1487,7 +1592,7 @@ void Tabs(float dt) {
     Box(pill_x, 268, kTabW, 46, Rgb(0xf4ffdf), 23.0f);
     Box(pill_x + 3, 271, kTabW - 6, 40, Rgb(0x3f8606), 20.0f);
     for (int i = 0; i < RootCount; ++i)
-        Text(Tr(kPageNames[i]), kTabX + float(i) * kTabStep + kTabW * 0.5f, 291, 27.0f, Rgb(0xffffff), 0.5f, kTabW - 26, true);
+        Text(Tr(kPageNames[i]), kTabX + float(i) * kTabStep + kTabW * 0.5f, 291, 24.0f, Rgb(0xffffff), 0.5f, kTabW - 20, true);
 }
 
 // Whether it is known how many players earned the trophies (spartanport_trophy_rarity.h); without that
@@ -1528,9 +1633,10 @@ void TrophyHeader() {
 }
 
 void List(const Items& items, float dt) {
-    const float top = ListTop(), height = ListHeight(), all = float(items.size()) * kRow;
-    const float place = float(row) * kRow; // the scroll keeps the chosen row in view
-    const float aim = std::clamp(scroll, std::max(0.0f, place + kRow - height), std::min(std::max(0.0f, all - height), place));
+    const float top = ListTop(), height = ListHeight(), all = RowTop(items, int(items.size()));
+    const float place = RowTop(items, row), first = items[size_t(row)].group.empty() ? place : place - kGroup;
+    // The scroll keeps the chosen row in view, with the heading above it.
+    const float aim = std::clamp(scroll, std::max(0.0f, place + kRow - height), std::min(std::max(0.0f, all - height), first));
     const float glide = bar_y < 0.0f ? 1.0f : 1.0f - std::exp(-dt * 28.0f);
     scroll += (aim - scroll) * glide;
     bar_y += (place - bar_y) * glide;
@@ -1542,14 +1648,29 @@ void List(const Items& items, float dt) {
     }
     if (page == Trophies) TrophyHeader();
     dl->PushClipRect(At(kListX - 6, top), At(kListX + kListW + 2, top + height), true);
-    for (int i = 1; i < int(items.size()); ++i)
-        Box(kListX, top + float(i) * kRow - scroll - 1, kListW, 2, Rgb(0x4c5552, 0.28f));
+    for (int i = 0; i < int(items.size()); ++i) {
+        const float at = top + RowTop(items, i) - scroll;
+        const std::string& group = items[size_t(i)].group;
+        if (group.empty()) {
+            if (i) Box(kListX, at - 1, kListW, 2, Rgb(0x4c5552, 0.28f));
+        } else if (at > top && at - kGroup < top + height) { // a heading: its name, and a line to the list's end
+            const float mid = at - kGroup * 0.5f + 1.0f;
+            Text(group.c_str(), kListX + 24.0f, mid, 25.0f, Rgb(0x3c237a), 0.0f, 600.0f);
+            const float x = kListX + 24.0f + std::min(Width(group.c_str(), 25.0f), 600.0f) + 16.0f;
+            Box(x, mid - 1.0f, kListX + kListW - 18.0f - x, 3, Rgb(0x3c237a, 0.45f));
+        }
+    }
     const float y = top + bar_y - scroll + 2, h = kRow - 4, l = kListX - 4, r = kListX + kListW;
     Shape({{l, y}, {r, y}, {r - 20, y + h / 2}, {r, y + h}, {l, y + h}, {l + 14, y + h / 2}}, Rgb(0x3c237a));
     if (flashed < 1.0f) Shape({{l, y}, {r, y}, {r - 20, y + h / 2}, {r, y + h}, {l, y + h}, {l + 14, y + h / 2}}, Rgb(0xb78cff, 0.75f * (1.0f - Ease(flashed))));
     for (int i = 0; i < int(items.size()); ++i) {
-        const float at = top + float(i) * kRow - scroll;
-        if (at > top - kRow && at < top + height) DrawItem(items[size_t(i)], at, i == row);
+        const float at = top + RowTop(items, i) - scroll;
+        const float seen = (std::min(at + kRow, top + height) - std::max(at, top)) / kRow; // a row cut by the list's edge fades
+        if (seen <= 0.4f) continue;
+        const float whole = fade;
+        fade *= std::min(1.0f, (seen - 0.4f) / 0.58f);
+        DrawItem(items[size_t(i)], at, i == row);
+        fade = whole;
     }
     dl->PopClipRect();
     if (all > height) { // how far down the list is
@@ -1567,80 +1688,192 @@ void Faces() {
               At(1244.0f + (p->x + p->w) * 0.5f, 28.0f + (p->y + p->h) * 0.5f - away));
 }
 
-// Controls: the controller, moving with the player's own. Its middle is at cx, cy; 440 x 262 at k = 1.
+// Controls: the player's controller, or the keyboard and mouse, moving with the real ones. menu_art.html draws them (device=):
+// a plain picture and one with everything pressed, of which only the pressed parts are shown. All places are in its units.
+struct Device {
+    float x, y, k;   // where its corner is on the stage, and the size of a unit there
+    float pixels;    // the picture's pixels per unit
+    ImVec2 P(float ux, float uy) const { return At(x + ux * k, y + uy * k); }
+};
+struct Cut { float x, top, bottom; }; // a part of a picture, from left to right: straight lines between these
+void Part(const Device& d, const char* name, std::initializer_list<Cut> cuts, float mirrored = 0.0f, ImVec2 moved = {}) {
+    const Picture* const p = GetPicture(name);
+    if (!p) return;
+    const ImTextureRef texture = p->Sized(p->w / d.pixels * d.k * u)->GetTexRef();
+    const auto corner = [&](float ux, float uy, ImVec2& at, ImVec2& uv) {
+        ux = std::clamp(mirrored > 0.0f ? mirrored - ux : ux, p->x / d.pixels, (p->x + p->w) / d.pixels);
+        uy = std::clamp(uy, p->y / d.pixels, (p->y + p->h) / d.pixels);
+        at = d.P(ux + moved.x, uy + moved.y);
+        uv = ImVec2((ux * d.pixels - p->x) / p->w, (uy * d.pixels - p->y) / p->h);
+    };
+    for (const Cut* cut = cuts.begin(); cut + 1 < cuts.end(); ++cut) {
+        ImVec2 at[4], uv[4];
+        corner(cut[0].x, cut[0].top, at[0], uv[0]), corner(cut[1].x, cut[1].top, at[1], uv[1]);
+        corner(cut[1].x, cut[1].bottom, at[2], uv[2]), corner(cut[0].x, cut[0].bottom, at[3], uv[3]);
+        dl->AddImageQuad(texture, at[0], at[1], at[2], at[3], uv[0], uv[1], uv[2], uv[3], Rgb(0xffffff));
+    }
+}
+void Whole(const Device& d, const char* name) {
+    const Picture* const p = GetPicture(name);
+    if (!p) return;
+    const ImTextureRef texture = p->Sized(p->w / d.pixels * d.k * u)->GetTexRef();
+    const int pieces = int(std::ceil(p->w / 256.0f)); // as Image
+    for (int i = 0; i < pieces; ++i) {
+        const float a = float(i) / float(pieces), b = float(i + 1) / float(pieces), y = p->y / d.pixels;
+        dl->AddImage(texture, d.P((p->x + p->w * a) / d.pixels, y), d.P((p->x + p->w * b) / d.pixels, y + p->h / d.pixels), ImVec2(a, 0), ImVec2(b, 1), Rgb(0xffffff));
+    }
+}
+
 float right_stick[2] = {}; // -1 to 1 (HandleEvent)
 void Controller(float cx, float cy, float k) {
     const auto& s = SpartanSettings::Get();
-    const float shake = page == Controls && row == 1 ? float(s.vibration) / 100.0f : 0.0f; // the Vibration row
+    const bool xbox = Xbox();
+    const char* const lit = xbox ? "device_xbox_lit" : "device_ps_lit";
+    const float shake = row == vibration_row ? float(s.vibration) / 100.0f : 0.0f; // the Vibration row
     const float time = float(ImGui::GetTime());
     cx += std::sin(time * 71.0f) * 2.5f * shake;
-    const auto P = [&](float x, float y) { return At(cx + x * k, cy + y * k); };
-    const auto box = [&](float x, float y, float w, float h, ImU32 c, float round) { Box(cx + x * k, cy + y * k, w * k, h * k, c, round * k); };
-    const auto down = [](ImGuiKey key) { return ImGui::IsKeyDown(key); };
+    const Device d{cx - 280.0f * k, cy - 225.0f * k, k, 1.2f};
+    const auto down = [](int button) { return pad_down[size_t(button)]; }; // the button itself, wherever its job went
+    Whole(d, xbox ? "device_xbox" : "device_ps");
+    GetPicture(lit), GetPicture("device_cap_lit"); // ready before the first press
+    // The line between the trigger and the shoulder button before it is the latter's upper edge.
+    const float end = xbox ? 146.0f : 132.0f;
+    for (int side = 0; side < 2; ++side) {
+        const float mirrored = side ? 560.0f : 0.0f;
+        if (side ? r2_down : l2_down)
+            Part(d, lit, {{80, 0, 99}, {82.75f, 0, 98.5f}, {89, 0, 78.5f}, {104, 0, 66}, {146, 0, 60}, {180, 0, 64}, {187.4f, 0, 71}, {192, 0, 85}}, mirrored);
+        if (down(side ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER : SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))
+            Part(d, lit, {{73, 99, end}, {82.75f, 98.5f, end}, {89, 78.5f, end}, {104, 66, end}, {146, 60, 132}, {180, 64, 118}, {187.4f, 71, 118}, {192, 85, 118}, {201, 100, 118}}, mirrored);
+        if (down(side ? SDL_GAMEPAD_BUTTON_START : SDL_GAMEPAD_BUTTON_BACK)) { // OPTIONS and SHARE
+            if (xbox) Part(d, lit, {{227, 185, 216}, {257, 185, 216}}, mirrored);
+            else Part(d, lit, {{168, 134, 165}, {186, 134, 165}}, mirrored);
+        }
+    }
+    if (!xbox && down(SDL_GAMEPAD_BUTTON_TOUCHPAD)) Part(d, lit, {{189, 117, 211}, {371, 117, 211}});
+    if (xbox && down(SDL_GAMEPAD_BUTTON_MISC1)) Part(d, lit, {{264, 218, 237}, {296, 218, 237}});
+    // Four around a middle: each up to the lines between it and its neighbours.
+    const auto four = [&](ImVec2 m, float half, float reach, const int (&buttons)[4], int chosen) { // up, right, down, left
+        const auto on = [&](int i) { return i == chosen || down(buttons[i]); };
+        if (on(0)) Part(d, lit, {{m.x - half, m.y - reach, m.y - half}, {m.x, m.y - reach, m.y}, {m.x + half, m.y - reach, m.y - half}});
+        if (on(1)) Part(d, lit, {{m.x, m.y, m.y}, {m.x + half, m.y - half, m.y + half}, {m.x + reach, m.y - half, m.y + half}});
+        if (on(2)) Part(d, lit, {{m.x - half, m.y + half, m.y + reach}, {m.x, m.y, m.y + reach}, {m.x + half, m.y + half, m.y + reach}});
+        if (on(3)) Part(d, lit, {{m.x - reach, m.y - half, m.y + half}, {m.x - half, m.y - half, m.y + half}, {m.x, m.y, m.y}});
+    };
+    four(xbox ? ImVec2(206, 284) : ImVec2(112, 187), xbox ? 15.0f : 18.0f, xbox ? 38.0f : 48.0f,
+         {SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT}, -1);
+    const int confirm = row == confirm_row ? MenuSource(int(s.menu_confirm_swap != 0)) : -1; // the Confirm button row
+    four(xbox ? ImVec2(422, 202) : ImVec2(448, 188), 23.0f, xbox ? 58.0f : 55.0f,
+         {SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_WEST},
+         confirm == SDL_GAMEPAD_BUTTON_SOUTH ? 2 : confirm == SDL_GAMEPAD_BUTTON_EAST ? 1 : confirm == SDL_GAMEPAD_BUTTON_WEST ? 3 : confirm == SDL_GAMEPAD_BUTTON_NORTH ? 0 : -1);
     const auto how_far = [](ImGuiKey less, ImGuiKey more) {
         return std::clamp(ImGui::GetKeyData(more)->AnalogValue - ImGui::GetKeyData(less)->AnalogValue, -1.0f, 1.0f);
     };
-    const ImU32 ink = Rgb(0x0b0716), skin = Rgb(0x3c237a), part = Rgb(0x1c1430), lit = Rgb(0xfff200), pale = Rgb(0xb9a8ec);
-    const bool xbox = Xbox();
-    for (int side = -1; side <= 1; side += 2) { // triggers and shoulder buttons, behind the body
-        const float x = float(side) * 128.0f;
-        const bool trigger = side < 0 ? l2_down : r2_down;
-        box(x - 37, -128, 74, 50, ink, 16), box(x - 32, -123, 64, 40, trigger ? lit : part, 12);
-        box(x - 45, -97, 90, 40, ink, 12), box(x - 40, -92, 80, 30, down(side < 0 ? ImGuiKey_GamepadL1 : ImGuiKey_GamepadR1) ? lit : pale, 8);
-    }
-    dl->PathClear();
-    dl->PathLineTo(P(-84, -72));
-    dl->PathBezierCubicCurveTo(P(-104, -88), P(-154, -88), P(-172, -62));
-    dl->PathBezierCubicCurveTo(P(-202, -14), P(-230, 72), P(-216, 112));
-    dl->PathBezierCubicCurveTo(P(-206, 142), P(-168, 138), P(-148, 106));
-    dl->PathBezierCubicCurveTo(P(-134, 82), P(-116, 66), P(-88, 66));
-    dl->PathLineTo(P(88, 66));
-    dl->PathBezierCubicCurveTo(P(116, 66), P(134, 82), P(148, 106));
-    dl->PathBezierCubicCurveTo(P(168, 138), P(206, 142), P(216, 112));
-    dl->PathBezierCubicCurveTo(P(230, 72), P(202, -14), P(172, -62));
-    dl->PathBezierCubicCurveTo(P(154, -88), P(104, -88), P(84, -72));
-    const std::vector<ImVec2> body(std::reverse_iterator(dl->_Path.end()), std::reverse_iterator(dl->_Path.begin())); // clockwise, as the fill wants it
-    dl->PathClear();
-    dl->AddConcavePolyFilled(body.data(), int(body.size()), skin);
-    dl->AddPolyline(body.data(), int(body.size()), ink, 6.0f * k * u, ImDrawFlags_Closed);
-    if (xbox) { // the round middle button, with a star in it
-        dl->AddCircleFilled(P(0, -44), 19.0f * k * u, part);
-        Star(cx, cy - 58.0f * k, pale);
-    } else {
-        box(-54, -70, 108, 56, ink, 9), box(-50, -66, 100, 48, part, 6);
-        Star(cx, cy - 57.0f * k, skin);
-    }
-    for (int side = -1; side <= 1; side += 2) // SHARE and OPTIONS
-        box(float(side) * (xbox ? 42.0f : 68.0f) - 5, xbox ? -30.0f : -62.0f, 10, xbox ? 10.0f : 20.0f,
-            down(side < 0 ? ImGuiKey_GamepadBack : ImGuiKey_GamepadStart) ? lit : pale, 5);
-    const ImVec2 cross = xbox ? ImVec2(-62, 30) : ImVec2(-124, -26), left = xbox ? ImVec2(-124, -26) : ImVec2(-62, 30);
-    box(cross.x - 13, cross.y - 34, 26, 68, ink, 6), box(cross.x - 34, cross.y - 13, 68, 26, ink, 6);
-    const auto arm = [&](float x, float y, float w, float h, ImGuiKey key) { box(cross.x + x, cross.y + y, w, h, down(key) ? lit : pale, 3); };
-    arm(-9, -30, 18, 20, ImGuiKey_GamepadDpadUp), arm(-9, 10, 18, 20, ImGuiKey_GamepadDpadDown);
-    arm(-30, -9, 20, 18, ImGuiKey_GamepadDpadLeft), arm(10, -9, 20, 18, ImGuiKey_GamepadDpadRight);
-    const auto stick = [&](ImVec2 at, float x, float y, bool pressed) {
-        dl->AddCircleFilled(P(at.x, at.y), 32.0f * k * u, ink);
-        const bool moved = pressed || x * x + y * y > 0.04f;
-        dl->AddCircleFilled(P(at.x + x * 9, at.y + y * 9), 23.0f * k * u, moved ? lit : pale);
-        dl->AddCircleFilled(P(at.x + x * 11, at.y + y * 11), 15.0f * k * u, part);
+    const auto stick = [&](float sx, float sy, float x, float y, bool pressed) { // its top, 53 units wide on its own page
+        const float size = xbox ? 46.0f / 53.0f : 1.0f;
+        if (x * x + y * y < 0.04f) x = y = 0.0f; // at rest
+        const Device top{d.x + (sx + x * 9.0f - 60.0f * size) * k, d.y + (sy + y * 9.0f - 60.0f * size) * k, k * size, 1.2f};
+        Whole(top, pressed || x != 0.0f || y != 0.0f ? "device_cap_lit" : "device_cap");
     };
-    stick(left, how_far(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight), how_far(ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown), false);
-    stick(ImVec2(62, 30), right_stick[0], right_stick[1], r3_down);
-    const bool swapped = s.menu_confirm_swap != 0;
-    const std::pair<ImVec2, ImGuiKey> faces[] = {{{124, 6}, swapped ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown},
-                                                 {{156, -26}, swapped ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight},
-                                                 {{92, -26}, ImGuiKey_GamepadFaceLeft}, {{124, -58}, ImGuiKey_GamepadFaceUp}};
-    for (int i = 0; i < 4; ++i) {
-        const bool chosen = page == Controls && row == 2 && i == int(swapped); // the Confirm button row
-        if (chosen || down(faces[i].second)) dl->AddCircleFilled(P(faces[i].first.x, faces[i].first.y), 21.0f * k * u + 5.0f * u, lit);
-        FaceIcon(i, cx + faces[i].first.x * k - 20, cy + faces[i].first.y * k);
-    }
+    stick(xbox ? 132.0f : 198.0f, xbox ? 202.0f : 268.0f, how_far(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight),
+          how_far(ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown), down(SDL_GAMEPAD_BUTTON_LEFT_STICK));
+    stick(362.0f, xbox ? 282.0f : 268.0f, right_stick[0], right_stick[1], r3_down);
     for (int side = -1; side <= 1 && shake > 0.0f; side += 2) // it hums
         for (int i = 0; i < 3; ++i) {
             const float r = 34.0f + float(i) * 15.0f, a = side < 0 ? IM_PI : 0.0f, on = 0.5f + 0.5f * std::sin(time * 14.0f - float(i) * 1.4f);
-            dl->PathArcTo(P(float(side) * 206.0f, 40), r * k * u, a - 0.55f, a + 0.55f);
-            dl->PathStroke(Rgb(0x3c237a, shake * (0.35f + 0.5f * on)), 5.0f * u);
+            dl->PathArcTo(d.P(280.0f + float(side) * 252.0f, 300), r * k * u, a - 0.55f, a + 0.55f);
+            dl->PathStroke(Rgb(0x3c237a, shake * (0.35f + 0.5f * on)), 5.0f * k * u);
         }
+}
+
+// The keyboard's keys, as menu_art.html's board() has them: how wide (in keys), and which; UNKNOWN is a gap.
+struct BoardKey { float wide; SDL_Scancode code; };
+#define K(name) SDL_SCANCODE_##name
+constexpr BoardKey kGapKey{0.25f, K(UNKNOWN)};
+const std::vector<BoardKey> kBoardKeys[] = {
+    {{1, K(ESCAPE)}, {1, K(1)}, {1, K(2)}, {1, K(3)}, {1, K(4)}, {1, K(5)}, {1, K(6)}, {1, K(7)}, {1, K(8)}, {1, K(9)}, {1, K(0)}, {1, K(MINUS)},
+     {1, K(EQUALS)}, {2, K(BACKSPACE)}, kGapKey, {1, K(INSERT)}, {1, K(HOME)}, {1, K(PAGEUP)}},
+    {{1.5f, K(TAB)}, {1, K(Q)}, {1, K(W)}, {1, K(E)}, {1, K(R)}, {1, K(T)}, {1, K(Y)}, {1, K(U)}, {1, K(I)}, {1, K(O)}, {1, K(P)}, {1, K(LEFTBRACKET)},
+     {1, K(RIGHTBRACKET)}, {1.5f, K(BACKSLASH)}, kGapKey, {1, K(DELETE)}, {1, K(END)}, {1, K(PAGEDOWN)}},
+    {{1.75f, K(CAPSLOCK)}, {1, K(A)}, {1, K(S)}, {1, K(D)}, {1, K(F)}, {1, K(G)}, {1, K(H)}, {1, K(J)}, {1, K(K)}, {1, K(L)}, {1, K(SEMICOLON)},
+     {1, K(APOSTROPHE)}, {2.25f, K(RETURN)}},
+    {{2.25f, K(LSHIFT)}, {1, K(Z)}, {1, K(X)}, {1, K(C)}, {1, K(V)}, {1, K(B)}, {1, K(N)}, {1, K(M)}, {1, K(COMMA)}, {1, K(PERIOD)}, {1, K(SLASH)},
+     {2.75f, K(RSHIFT)}, kGapKey, {1, K(UNKNOWN)}, {1, K(UP)}},
+    {{1.25f, K(LCTRL)}, {1.25f, K(LGUI)}, {1.25f, K(LALT)}, {6.25f, K(SPACE)}, {1.25f, K(RALT)}, {1.25f, K(RGUI)}, {1.25f, K(APPLICATION)},
+     {1.25f, K(RCTRL)}, kGapKey, {1, K(LEFT)}, {1, K(DOWN)}, {1, K(RIGHT)}},
+};
+#undef K
+// What each key does with the layout and the player's own keys: 0 nothing, 1 something, 2 it moves the fighter.
+struct KeysInUse {
+    std::array<char, SDL_SCANCODE_COUNT> key{};
+    bool mouse = false;
+};
+const KeysInUse& KeysNow() {
+    static KeysInUse now;
+    static unsigned version = 0;
+    static int layout = -1;
+    const unsigned newest = SpartanSettings::ButtonMapsVersion();
+    if (newest == version && layout == SpartanSettings::Get().key_layout) return now;
+    version = newest, layout = SpartanSettings::Get().key_layout;
+    now = {};
+    now.mouse = layout == KEY_LAYOUT_MOUSE;
+    for (const auto& [button, name] : ReadBindings(SpartanSettings::GetButtonMaps().keys, true)) {
+        const SDL_Scancode code = name == "Comma" ? SDL_SCANCODE_COMMA : name == "Equals" ? SDL_SCANCODE_EQUALS : SDL_GetScancodeFromName(name.c_str());
+        if (code != SDL_SCANCODE_UNKNOWN) now.key[size_t(code)] = std::max(now.key[size_t(code)], char(button.starts_with("move_") ? 2 : 1));
+        else now.mouse |= std::ranges::find(kMouseNames, name) != std::end(kMouseNames);
+    }
+    for (const auto& slot : MouseButtons::Parse(SpartanSettings::MouseButtonsText())) { // a side button that sends a key
+        if (slot.source.empty() || slot.action.empty()) continue;
+        const SDL_Scancode code = slot.source == "Comma" ? SDL_SCANCODE_COMMA : slot.source == "Equals" ? SDL_SCANCODE_EQUALS : SDL_GetScancodeFromName(slot.source.c_str());
+        if (code != SDL_SCANCODE_UNKNOWN) now.key[size_t(code)] = std::max(now.key[size_t(code)], char(1));
+        else now.mouse = true;
+    }
+    return now;
+}
+void KeyboardAndMouse(float cx, float cy, float height) {
+    const KeysInUse& keys = KeysNow();
+    constexpr float kBoardWide = 902.0f, kMouseWide = 242.0f, between = 34.0f;
+    const float mk = keys.mouse ? std::min(0.75f, (height - 6.0f) / 352.0f) : 0.0f, mouse = keys.mouse ? kMouseWide * mk + between : 0.0f,
+                bk = std::min({0.95f, (height - 16.0f) / 292.0f, (kListW - 10.0f - mouse) / kBoardWide}), left = cx - (kBoardWide * bk + mouse) * 0.5f;
+    const Device board{left, cy - 146.0f * bk, bk, 1.8f};
+    Whole(board, "device_board");
+    for (int i = 0; i < 2 * int(std::size(kBoardKeys)); ++i) { // the pressed ones last: their glow lies over the others
+        const int j = i % int(std::size(kBoardKeys));
+        const bool last = i != j;
+        float x = 32.0f;
+        const float y = 34.0f + float(j) * 46.0f;
+        for (const BoardKey& key : kBoardKeys[j]) {
+            const float w = key.wide * 46.0f - 5.0f;
+            const int use = key.code == SDL_SCANCODE_UNKNOWN ? 0 : keys.key[size_t(key.code)];
+            const auto draw = [&](const char* name, float down) { Part(board, name, {{x - 2, y - 2, y + 43}, {x + w + 2, y - 2, y + 43}}, 0.0f, ImVec2(0, down)); };
+            const bool pressed = key.code != SDL_SCANCODE_UNKNOWN && key_down[size_t(key.code)];
+            if (pressed && last) { // lower, and it glows
+                dl->AddRectFilled(board.P(x - 2, y - 2), board.P(x + w + 2, y + 43), Rgb(0x0b0716));
+                draw("device_board_lit", 2.5f);
+                dl->AddRect(board.P(x - 2.5f, y), board.P(x + w + 2.5f, y + 45.5f), Rgb(0xfff200), 9.0f * bk * u, 0, 3.5f * bk * u);
+            } else if (use && !pressed && !last) {
+                draw(use == 2 ? "device_board_lit" : "device_board_used", 0.0f);
+            }
+            x += key.wide * 46.0f;
+        }
+    }
+    GetPicture("device_board_lit");
+    if (!keys.mouse) return;
+    const Device m{left + kBoardWide * bk + between, cy - 176.0f * mk, mk, 1.5f};
+    Whole(m, "device_mouse");
+    const char* const lit = "device_mouse_lit";
+    GetPicture(lit);
+    if (mouse_down[SDL_BUTTON_LEFT]) Part(m, lit, {{26, 0, 172}, {121, 0, 172}});
+    if (mouse_down[SDL_BUTTON_RIGHT]) Part(m, lit, {{121, 0, 172}, {216, 0, 172}});
+    if (mouse_down[SDL_BUTTON_X2]) Part(m, lit, {{26, 172.5f, 212.5f}, {62, 172.5f, 212.5f}}); // forward
+    if (mouse_down[SDL_BUTTON_X1]) Part(m, lit, {{26, 212.5f, 258}, {66, 212.5f, 258}});       // back
+    const bool wheel = mouse_down[SDL_BUTTON_MIDDLE] || SDL_GetTicks() - wheel_turned < 160;
+    if (wheel || mouse_down[SDL_BUTTON_LEFT] || mouse_down[SDL_BUTTON_RIGHT]) Part(m, wheel ? lit : "device_mouse", {{103, 80, 114}, {105, 71.8f, 122.2f}, {108, 67.5f, 126.5f}, {112, 64.4f, 129.6f}, {121, 62, 132}, {130, 64.4f, 129.6f}, {134, 67.5f, 126.5f}, {137, 71.8f, 122.2f}, {139, 80, 114}});
+}
+// The picture shows what the chosen option is about; on the first one, what the player uses.
+void Devices(float cx, float cy, float height) {
+    const bool pad = row == vibration_row || row == confirm_row || (row == 0 && last_input_pad);
+    if (pad) Controller(cx, cy, std::min(0.62f, (height - 6.0f) / 450.0f));
+    else KeyboardAndMouse(cx, cy, height);
 }
 
 // Sound: the room from above, with the speakers the setting uses.
@@ -1729,8 +1962,8 @@ void ThreeSteps(float top, float height, std::initializer_list<const char*> step
 
 // Below the page's last row.
 void Below(const Items& items) {
-    const float top = ListTop() + float(items.size()) * kRow, height = 906.0f - top, mid = top + height * 0.5f;
-    if (page == Controls && height > 240.0f) Controller(kListX + kListW * 0.5f, mid - 2.0f, std::min(1.1f, (height - 36.0f) / 268.0f));
+    const float top = ListTop() + RowTop(items, int(items.size())), height = 906.0f - top, mid = top + height * 0.5f;
+    if (page == Controls && height > 150.0f) Devices(kListX + kListW * 0.5f, mid + 1.0f, height);
     else if (page == Sound && height > 280.0f) Speakers(kListX + kListW * 0.5f, mid + 4.0f, height * 0.5f - 62.0f);
     else if (page == Extras) TrophyWall(top, height);
     else if (page == Mods) ThreeSteps(top, height, {"Open the mods folder", "Put the mod's .cpk file in it", "Start the game again"});
@@ -1795,8 +2028,8 @@ void Draw() {
     requested_tab = -1; // the other menu's
     const float stage_x = ox;
 
-    static void (*const make[PageCount])(Items&) = {GamePage, PictureItems, ControlsPage, SoundPage, ExtrasPage,
-                                                    ButtonsPage, ModsPage, CheatsPage, SpeedPage, AdvancedPage, TrophiesPage, NoticesPage, FriendsPage};
+    static void (*const make[PageCount])(Items&) = {GamePage, PracticePage, PictureItems, ControlsPage, SoundPage, ExtrasPage,
+                                                    ButtonsPage, ModsPage, CheatsPage, SpeedPage, AdvancedPage, TrophiesPage, NoticesPage, FriendsPage, MouseButtonsPage};
     Items items;
     const auto refresh = [&] {
         items.clear();
@@ -1850,8 +2083,10 @@ void Draw() {
         if (move) row = (row + move + count) % count;
         else if (io.MouseWheel != 0.0f) row = std::clamp(row + (io.MouseWheel < 0.0f ? 1 : -1), 0, count - 1);
         else if ((moved || click) && held < 0 && over(kListX, ListTop(), kListW, ListHeight())) {
-            const int at = int((mouse.y - ListTop() + scroll) / kRow);
-            if (at >= 0 && at < count) {
+            const float y = mouse.y - ListTop() + scroll;
+            int at = 0;
+            while (at < count && y >= RowTop(items, at) + kRow) ++at;
+            if (at < count && y >= RowTop(items, at)) { // not on a heading
                 row = at;
                 const Item& item = items[size_t(at)];
                 if (click && !item.cells[0].empty()) {
@@ -2012,9 +2247,9 @@ void Draw() {
     ox = stage_x;
     if (changes) {
         const bool armed = ImGui::GetTime() < restart_armed_until;
-        const std::string text = armed          ? Tr("Unsaved progress is lost. Press again to restart.")
-                                 : changes == 1 ? Tr("1 change starts after a restart")
-                                                : std::to_string(changes) + Tr(" changes start after a restart");
+        const std::string text = armed          ? Tr("Unsaved progress will be lost. Press again to restart.")
+                                 : changes == 1 ? Tr("1 change needs a restart")
+                                                : std::to_string(changes) + Tr(" changes need a restart");
         Text(text.c_str(), 118, 999, 27.0f, armed ? Rgb(0xfff588) : Rgb(0xffffff), 0.0f, strip - 150.0f, true);
     }
     ImGui::End();
@@ -2061,6 +2296,180 @@ void DrawPhotoHelp() {
             Text(key, x + w * 0.5f, y, 22.0f, Rgb(0xffffff), 0.5f);
         }
         Text(Tr(help.what), x + w + 12, y, 26.0f, Rgb(0xffffff), 0.0f, cell - w - 26.0f, true);
+    }
+    ImGui::End();
+}
+
+// "Damage numbers": what the last hit took, the combo and the best one of this fight (src/eoh_damage.h counts, on the
+// game's thread). At the right edge, between the comic picture the game shows for abilities (down to 528 of 1080)
+// and the opponents' pictures (from 816). Once the combo is over its numbers stay, paler, until the next one.
+std::atomic<int> damage_last{-1}, damage_total{0}, damage_hits{0}, damage_best{0}, damage_running{0};
+bool DamageShown() { return SpartanSettings::Get().eoh_damage_display && damage_last.load() >= 0; }
+void DrawDamage() {
+    Stage("##eoh_damage");
+    fade = 1.0f;
+    const std::pair<const char*, int> rows[] = {
+        {"Damage", damage_last}, {"Combo", damage_total}, {"Hits", damage_hits}, {"Best combo", damage_best}};
+    constexpr float left = 1496.0f, right = 1800.0f, top = 580.0f, line = 46.0f;
+    const float low = top + line * float(std::size(rows));
+    Shape({{left - 14, top - 12}, {right + 26, top - 12}, {right + 14, low + 12}, {left - 26, low + 12}}, Rgb(0x0b0716, 0.72f));
+    float y = top + line * 0.5f;
+    for (const auto& [name, number] : rows) {
+        const bool combo = &name == &rows[1].first, over = !damage_running && &name != &rows[3].first;
+        const float ink = over ? 0.55f : 1.0f;
+        Text(Tr(name), left, y, 26.0f, Rgb(0xffffff, ink), 0.0f, 190.0f, true);
+        Text(std::to_string(std::max(0, number)).c_str(), right, y, combo ? 36.0f : 28.0f, Rgb(combo ? 0xfff588 : 0xffffff, ink), 1.0f, 104.0f, true);
+        y += line;
+    }
+    ImGui::End();
+}
+
+// "Button display": the last presses, the newest on the left with a line under it while it is held (src/eoh_buttons.h
+// keeps the list, on the game's thread). At the bottom, between the player's health (up to 850 of 1920) and the
+// opponents' names (from 1480), the one stretch the game leaves free. As many as fit.
+std::mutex buttons_mutex;
+std::array<EohHeld, EOH_BUTTON_ROWS> button_rows;
+int button_count = 0;
+bool button_held = false;
+void SetButtons(const EohHeld* rows, int count, bool held) {
+    std::scoped_lock lock{buttons_mutex};
+    button_count = std::clamp(count, 0, int(button_rows.size()));
+    std::copy_n(rows, button_count, button_rows.begin());
+    button_held = held;
+}
+bool ButtonsShown() {
+    std::scoped_lock lock{buttons_mutex};
+    return button_count > 0 && SpartanSettings::Get().eoh_button_display;
+}
+// An arrow of `size` around x, y: 0 up, then clockwise in eighths.
+void WayArrow(float x, float y, int way, float size, ImU32 color) {
+    const float a = float(way) * IM_PI / 4.0f, c = std::cos(a), s = std::sin(a);
+    static constexpr float shape[][2] = {{0, -1}, {0.85f, -0.05f}, {0.3f, -0.05f}, {0.3f, 0.95f}, {-0.3f, 0.95f}, {-0.3f, -0.05f}, {-0.85f, -0.05f}};
+    ImVec2 p[std::size(shape)];
+    for (size_t i = 0; i < std::size(shape); ++i)
+        p[i] = At(x + (shape[i][0] * c - shape[i][1] * s) * size, y + (shape[i][0] * s + shape[i][1] * c) * size);
+    dl->AddConcavePolyFilled(p, int(std::size(shape)), color);
+}
+// A dark plate with a light edge. An edge of its own, not a dark box on a light one: older presses are see-through.
+void Plate(float x, float y, float w, float h, float round) {
+    dl->AddRectFilled(At(x + 1, y + 1), At(x + w - 1, y + h - 1), Rgb(0x29262c), (round - 1) * u);
+    dl->AddRect(At(x + 1, y + 1), At(x + w - 1, y + h - 1), Rgb(0xeeeeee), (round - 1) * u, 0, 2.0f * u);
+}
+// One thing held, at x and centred on y; `draw` false only measures. Returns its width.
+float KeyCap(const char* text, float x, float y, bool draw) {
+    const float w = std::max(40.0f, Width(text, 22.0f) + 20.0f);
+    if (draw) {
+        Plate(x, y - 20, w, 40, 9.0f);
+        Text(text, x + w * 0.5f, y, 22.0f, Rgb(0xffffff), 0.5f);
+    }
+    return w;
+}
+float HeldKey(int source, float x, float y, bool draw) {
+    constexpr int mouse = 0x10000; // runtime_pad.c, in the order of kMouseNames
+    const ButtonPictures::Label label = ButtonPictures::FromSource(
+        source >= mouse ? (source - mouse < int(std::size(kMouseNames)) ? kMouseNames[source - mouse] : "") : KeyName(SDL_Scancode(source)));
+    using Label = ButtonPictures::Label;
+    if (label.kind == Label::Arrow) {
+        if (draw) {
+            KeyCap("", x, y, true);
+            WayArrow(x + 20, y, label.value * 2, 11.0f, Rgb(0xffffff));
+        }
+        return 40.0f;
+    }
+    if (label.kind != Label::Mouse) return KeyCap(label.text.c_str(), x, y, draw);
+    if (draw) { // a mouse with the part in use yellow
+        const ImU32 edge = Rgb(0xeeeeee), lit = Rgb(0xfff588);
+        const int part = label.value;
+        const bool side = part == Label::Back || part == Label::Forward, wheel = part == Label::WheelUp || part == Label::WheelDown;
+        Plate(x + 7, y - 20, 26, 40, 13.0f);
+        if (part == Label::LeftButton) dl->AddRectFilled(At(x + 9, y - 18), At(x + 19, y - 2), lit, 11.0f * u, ImDrawFlags_RoundCornersTopLeft);
+        if (part == Label::RightButton) dl->AddRectFilled(At(x + 21, y - 18), At(x + 31, y - 2), lit, 11.0f * u, ImDrawFlags_RoundCornersTopRight);
+        Box(x + 9, y - 2, 22, 2, edge);
+        if (part == Label::Middle || wheel) Box(x + 17, y - 14, 6, 10, lit, 3.0f);
+        else Box(x + 19, y - 18, 2, 16, edge);
+        if (wheel) WayArrow(x + 20, y + 9, part == Label::WheelUp ? 0 : 4, 7.0f, lit);
+        if (side) Box(x + 2, part == Label::Forward ? y - 13 : y + 1, 9, 12, lit, 3.0f);
+    }
+    return 40.0f;
+}
+float HeldButton(u32 bit, float x, float y, bool draw) {
+    static constexpr std::pair<u32, int> faces[] = {{0x4000, 0}, {0x2000, 1}, {0x8000, 2}, {0x1000, 3}};
+    for (const auto& [button, face] : faces) {
+        if (bit != button) continue;
+        if (draw) {
+            dl->AddCircleFilled(At(x + 20, y), 19.5f * u, Rgb(0x29262c));
+            dl->AddCircle(At(x + 20, y), 19.5f * u, Rgb(0xeeeeee), 0, 2.0f * u);
+            FaceIcon(face, x, y, true);
+        }
+        return 40.0f;
+    }
+    static constexpr std::pair<u32, int> ways[] = {{0x10, 0}, {0x20, 1}, {0x40, 2}, {0x80, 3}};
+    for (const auto& [button, way] : ways) {
+        if (bit != button) continue;
+        if (draw) { // the direction buttons, one of them lit
+            for (int i = 0; i < 4; ++i) {
+                const float dx = i == 1 ? 13.0f : i == 3 ? -13.0f : 0.0f, dy = i == 2 ? 13.0f : i == 0 ? -13.0f : 0.0f;
+                Box(x + 20 + dx - 6.5f, y + dy - 6.5f, 13, 13, Rgb(i == way ? 0xffffff : 0x6d6874), 2.0f);
+            }
+            Box(x + 13.5f, y - 6.5f, 13, 13, Rgb(0x6d6874));
+        }
+        return 40.0f;
+    }
+    if (bit == 0x100000) { // the touchpad, as the game's own picture of it
+        if (draw) Plate(x, y - 17, 56, 34, 6.0f);
+        return 56.0f;
+    }
+    static constexpr std::tuple<u32, const char*, const char*> names[] = {
+        {0x400, "L1", "LB"}, {0x800, "R1", "RB"}, {0x100, "L2", "LT"}, {0x200, "R2", "RT"}, {0x2, "L3", "LS"}, {0x4, "R3", "RS"}};
+    for (const auto& [button, name, xbox] : names)
+        if (bit == button) return KeyCap(Xbox() ? xbox : name, x, y, draw);
+    return 0.0f;
+}
+// A press: the way of the stick, then all that was held, with a plus between.
+float HeldRow(const EohHeld& held, float x, float y, bool draw) {
+    static constexpr u32 order[] = {0x400, 0x800, 0x100, 0x200, 0x2, 0x4, 0x10, 0x20, 0x40, 0x80, 0x1000, 0x2000, 0x4000, 0x8000, 0x100000};
+    const float from = x;
+    if (held.way) {
+        if (draw) WayArrow(x + 15, y, held.way - 1, 15.0f, Rgb(0xffffff));
+        x += 42.0f;
+    }
+    bool first = true;
+    const auto plus = [&] {
+        if (!first) {
+            if (draw) {
+                Box(x + 6, y - 1.5f, 13, 3, Rgb(0xffffff));
+                Box(x + 11, y - 6.5f, 3, 13, Rgb(0xffffff));
+            }
+            x += 25.0f;
+        }
+        first = false;
+    };
+    for (int i = 0; i < std::min<int>(held.keys, EOH_HELD_KEYS); ++i) plus(), x += HeldKey(held.key[i], x, y, draw);
+    for (const u32 bit : order)
+        if (held.buttons & bit) plus(), x += HeldButton(bit, x, y, draw);
+    return x - from;
+}
+void DrawButtons() {
+    std::scoped_lock lock{buttons_mutex};
+    Stage("##eoh_buttons");
+    fade = 1.0f;
+    constexpr float left = 896.0f, most = 1450.0f, y = 990.0f, gap = 40.0f;
+    float x = left, right = left;
+    int fits = 0;
+    for (; fits < button_count; ++fits) {
+        const float w = HeldRow(button_rows[fits], 0, 0, false);
+        if (fits && x + w > most) break;
+        right = x + w, x += w + gap;
+    }
+    Shape({{left - 16, y - 36}, {right + 28, y - 36}, {right + 16, y + 36}, {left - 28, y + 36}}, Rgb(0x0b0716, 0.72f));
+    x = left;
+    for (int i = 0; i < fits; ++i) {
+        fade = i ? std::max(0.45f, 0.85f - 0.1f * float(i)) : 1.0f;
+        const float w = HeldRow(button_rows[i], x, y, true);
+        if (!i && button_held) Box(x, y + 25, w, 4, Rgb(0xfff588), 2.0f);
+        fade = 1.0f;
+        if (i + 1 < fits) Box(x + w + gap * 0.5f - 1, y - 18, 2, 36, Rgb(0xffffff, 0.25f));
+        x += w + gap;
     }
     ImGui::End();
 }

@@ -57,7 +57,7 @@ bool CapturesInput();
 bool PhotoControls();
 
 /// The menu or the trophy list is open and the player keeps the game stopped meanwhile
-/// (SpartanSettings::pause_game): the present thread draws the last frame again for the overlay.
+/// (SpartanSettings::pause_game): the present thread draws the last frame again for the overlay. Never online.
 bool GamePaused();
 
 /// Game threads, where they hand in a frame or a sound buffer: waits while GamePaused().

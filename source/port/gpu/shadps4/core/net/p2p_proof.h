@@ -42,6 +42,18 @@ bool Make(std::string_view peer, std::span<const u8> message, std::array<u8, kSi
 // Whether a message that says it is from `peer` counts. proof: the bytes after it, or empty.
 bool Accept(std::string_view peer, std::span<const u8> message, std::span<const u8> proof, Clock::time_point now);
 
+// The port's own hello (p2p_transport.cpp) comes from an address, not from a name. `peer` answered our
+// connection messages from `from`: that is where its hellos come from too.
+void NotePlace(std::string_view peer, const Endpoint& from, Clock::time_point now);
+// Whether a player we are connecting or connected to is at `from`. While one with a key is there, places of
+// players without a key do not count: every version we can meet has one, so those are made up.
+bool IsPlayer(const Endpoint& from, Clock::time_point now);
+// The 8 bytes for a hello to `to`; false when there is no key.
+bool MakeHello(const Endpoint& to, std::span<const u8> hello, std::array<u8, kSize>* out);
+// What a hello from `from` says: `packet` without its proof, or empty when it does not count. Beta 6 has a
+// key but sends hellos without a proof: those count until the first one with the right proof.
+std::span<const u8> AcceptHello(const Endpoint& from, std::span<const u8> packet, Clock::time_point now);
+
 u64 SipHash(const Key& key, std::span<const u8> data); // for the test
 void ResetForTesting();
 

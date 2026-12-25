@@ -81,6 +81,8 @@ protected:
     vk::UniqueDescriptorSetLayout desc_layout;
     std::array<const Shader::Info*, Shader::MaxStageTypes> stages{};
     bool uses_push_descriptors{};
+    /// Bytes of Shader::PushData in this pipeline's layout: motion pipelines take all of it.
+    u32 push_size;
     bool is_compute;
 };
 

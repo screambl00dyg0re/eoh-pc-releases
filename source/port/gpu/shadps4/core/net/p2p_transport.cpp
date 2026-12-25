@@ -6,6 +6,7 @@
 #include <tuple>
 
 #include "core/net/p2p_transport.h"
+#include "core/net/p2p_proof.h"
 #include "core/net/p2p_relay.h"
 
 #ifndef _WIN32
@@ -23,7 +24,9 @@ namespace Core::Net::P2P {
 // P2P traffic (datagrams or streams, not signaling) in the last HelloPeerAge, and once straight
 // back to a copy whose hello is new or old, so both learn the other's at once. Only those copies
 // are heard or answered (a hello from any other address is dropped), both lists are capped at
-// HelloPeersMax (when full the oldest goes), old entries go, and a reply is no bigger than the hello it answers.
+// HelloPeersMax (when full the oldest goes), old entries go, and a reply is at most 8 bytes bigger than the hello
+// it answers. Only players whose connection messages came from that address count as copies (p2p_proof.h), and
+// the hello ends with the pair's proof, which beta 6 ignores (it reads the first 23 bytes).
 namespace {
 constexpr u8 HelloMarker = 0x5E;
 constexpr u8 HelloMagic[3] = {'E', 'o', 'H'};
@@ -459,6 +462,10 @@ bool Transport::HandleHello(std::span<const u8> packet, const Endpoint& from,
         std::memcmp(packet.data() + 1, HelloMagic, 3) != 0) {
         return false;
     }
+    packet = Proof::AcceptHello(from, packet, now);
+    if (packet.size() <= 4) {
+        return true; // not from a player here, or it says nothing
+    }
     bool reply = false;
     {
         HelloState& h = Hello();
@@ -505,7 +512,12 @@ void Transport::SendHellos(Clock::time_point now, const Endpoint* only) {
             }
         }
     }
+    const size_t size = packet.size();
     for (const auto& peer : to) {
+        packet.resize(size);
+        if (std::array<u8, Proof::kSize> proof; Proof::MakeHello(peer, packet, &proof)) {
+            packet.insert(packet.end(), proof.begin(), proof.end());
+        }
         SendPacket(packet, peer);
     }
 }
@@ -540,7 +552,8 @@ void Transport::HandleArrived(std::span<const u8> packet, const Endpoint& from,
         return; // spartanport: the port's own hello, never the game's
     }
     Codec::Decoded decoded = codec_->Decode(packet, from);
-    if (decoded.kind == Codec::Kind::Stream || decoded.kind == Codec::Kind::Datagram) {
+    if ((decoded.kind == Codec::Kind::Stream || decoded.kind == Codec::Kind::Datagram) &&
+        Proof::IsPlayer(from, now)) {
         HelloState& h = Hello(); // spartanport: a copy to send hellos to
         std::scoped_lock lock{h.mutex};
         if (!h.peers.contains(from) && h.peers.size() >= HelloPeersMax) {
@@ -586,7 +599,8 @@ void Transport::HandleDatagram(Codec::Decoded& decoded, const Endpoint& from) {
         !(binding.peer->first == from && binding.peer->second == decoded.src_vport)) {
         return; // not from the connected peer
     }
-    if (binding.bytes + decoded.payload.size() > config_.datagram_queue_bytes) {
+    if (binding.bytes + decoded.payload.size() > config_.datagram_queue_bytes ||
+        binding.queue.size() >= config_.datagram_queue_packets) {
         return; // queue full, drop like UDP
     }
     binding.bytes += decoded.payload.size();

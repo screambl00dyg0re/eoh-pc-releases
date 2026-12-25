@@ -18,7 +18,7 @@
 #endif
 
 enum { PAGE_BYTES=4096, MAX_RANGES=256 };
-typedef struct { UndoRange r; unsigned char *shadow, *ignored; } Range;
+typedef struct { UndoRange r; unsigned char *shadow; } Range;
 typedef struct { uint32_t range, page; } Ref;
 typedef struct { Ref *refs; unsigned char *old; size_t count, room; } Log;
 static Range ranges[MAX_RANGES]; static int range_count;
@@ -57,9 +57,9 @@ static size_t page_size(Ref d) {
     const size_t at=(size_t)d.page*PAGE_BYTES, left=ranges[d.range].r.size-at;
     return left<PAGE_BYTES ? left : PAGE_BYTES;
 }
-/* The pages written since the last call that really differ from the shadow. Returns 0 on failure. */
-static int find_dirty(void) {
-    dirty_count=0;
+/* The pages written since the last call with `forget` that really differ from the shadow. Returns 0 on failure. */
+static int find_dirty(int forget) {
+    dirty_count=0; (void)forget;
     for (int i=0;i<range_count;++i) {
         const Range *g=&ranges[i];
         const size_t pages=(g->r.size+PAGE_BYTES-1)/PAGE_BYTES;
@@ -67,7 +67,7 @@ static int find_dirty(void) {
         if (g->r.watched) {
             if (written_room<pages) { written_room=pages; written=grown(written,pages*sizeof(*written)); }
             ULONG_PTR n=written_room; DWORD grain;
-            if (GetWriteWatch(WRITE_WATCH_FLAG_RESET,g->r.live,g->r.size,written,&n,&grain)) return 0;
+            if (GetWriteWatch(forget ? WRITE_WATCH_FLAG_RESET : 0,g->r.live,g->r.size,written,&n,&grain)) return 0;
             for (ULONG_PTR k=0;k<n;++k) add_dirty((uint32_t)i,(uint32_t)(((unsigned char *)written[k]-g->r.live)/PAGE_BYTES));
             continue;
         }
@@ -77,7 +77,7 @@ static int find_dirty(void) {
     size_t kept=0;
     for (size_t k=0;k<dirty_count;++k) {
         const Ref d=dirty[k];
-        if (ranges[d.range].ignored[d.page] || !memcmp(live_page(d),shadow_page(d),page_size(d))) continue;
+        if (!memcmp(live_page(d),shadow_page(d),page_size(d))) continue;
         dirty[kept++]=d;
     }
     dirty_count=kept;
@@ -91,39 +91,38 @@ int runtime_undo_start(const UndoRange *wanted, int count) {
     depth=0;
     if (count>MAX_RANGES) return 0;
     for (int i=0;i<count;++i) {
-        next[i]=(Range){wanted[i],NULL,NULL};
+        next[i]=(Range){wanted[i],NULL};
         /* A range known from before keeps its shadow: the write watch covers all that happened since. */
         for (int k=0;k<range_count && !next[i].shadow;++k)
-            if (ranges[k].shadow && same_range(&ranges[k].r,&wanted[i])) { next[i]=ranges[k]; ranges[k].shadow=ranges[k].ignored=NULL; }
+            if (ranges[k].shadow && same_range(&ranges[k].r,&wanted[i])) { next[i]=ranges[k]; ranges[k].shadow=NULL; }
         if (next[i].shadow) continue;
         next[i].shadow=big_alloc(wanted[i].size);
-        next[i].ignored=big_alloc(wanted[i].size/PAGE_BYTES+1);
-        if (!next[i].shadow || !next[i].ignored) return 0;
+        if (!next[i].shadow) return 0;
         /* The first time, the write watch knows every page written since the memory was made. */
         if (started || !wanted[i].watched) memcpy(next[i].shadow,wanted[i].live,wanted[i].size);
     }
-    for (int k=0;k<range_count;++k) { big_free(ranges[k].shadow); big_free(ranges[k].ignored); }
+    for (int k=0;k<range_count;++k) big_free(ranges[k].shadow);
     memcpy(ranges,next,(size_t)count*sizeof(*next)); range_count=count;
     started=1;
-    if (!find_dirty()) return 0;
+    if (!find_dirty(1)) return 0;
     for (size_t k=0;k<dirty_count;++k) memcpy(shadow_page(dirty[k]),live_page(dirty[k]),page_size(dirty[k]));
     return 1;
 }
-/* Pages that change while the game stands still belong to sound threads: from now on they are left alone. */
-long runtime_undo_ignore_changes(void) {
-    if (!find_dirty()) return -1;
+/* How many pages changed since the latest save, and which (the first 60 words are printed). Only looks: they stay
+ * marked as written, so the next save or rewind still finds them. */
+long runtime_undo_changed(void) {
+    if (!find_dirty(0)) return -1;
     static int shown;
     for (size_t k=0;k<dirty_count;++k) {
-        ranges[dirty[k].range].ignored[dirty[k].page]=1;
         const unsigned char *now=live_page(dirty[k]), *was=shadow_page(dirty[k]);
         for (size_t i=0;i<page_size(dirty[k]) && shown<60;i+=4) if (memcmp(now+i,was+i,4)) {
-            printf("R2 fast: left alone: page %p, changed at +0x%x\n",(const void *)now,(unsigned)i); ++shown;
+            printf("R2 fast: changed in the pause: page %p +0x%x\n",(const void *)now,(unsigned)i); ++shown;
         }
     }
     return (long)dirty_count;
 }
 long runtime_undo_save(void) {
-    if (!find_dirty()) return -1;
+    if (!find_dirty(1)) return -1;
     newest=(newest+1)%UNDO_SAVES;
     if (depth<UNDO_SAVES) ++depth;
     Log *l=&logs[newest];
@@ -142,7 +141,7 @@ long runtime_undo_save(void) {
 }
 /* Back to the save made `saves` saves before the latest one (0: the latest). Returns the pages put back. */
 long runtime_undo_rewind(unsigned saves) {
-    if (saves>depth || !find_dirty()) return -1;
+    if (saves>depth || !find_dirty(1)) return -1;
     long pages=0;
     for (size_t k=0;k<dirty_count;++k,++pages) memcpy(live_page(dirty[k]),shadow_page(dirty[k]),page_size(dirty[k]));
     for (;saves;--saves,--depth,newest=(newest+UNDO_SAVES-1)%UNDO_SAVES) {
@@ -153,9 +152,8 @@ long runtime_undo_rewind(unsigned saves) {
             memcpy(shadow_page(l->refs[k]),l->old+k*PAGE_BYTES,n);
         }
     }
-    /* Our own writes count as written: forget them. */
-#ifdef _WIN32
-    for (int i=0;i<range_count;++i) if (ranges[i].r.watched) ResetWriteWatch(ranges[i].r.live,ranges[i].r.size);
-#endif
+    /* Our own writes stay marked as written: the next save compares those pages and drops the equal ones. Forgetting all
+     * marks here also forgot what another thread (the screen refresh counters') had written since find_dirty: the shadow
+     * then stayed old, and a later rewind put that old page back. */
     return pages;
 }

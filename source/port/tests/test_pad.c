@@ -24,6 +24,7 @@ void spartanportgpu_engine_fps_cap_held(unsigned kinds) { engine_fps_held_kinds=
 int runtime_file_cronos(void) { return 0; }
 int spartanportgpu_mouse_prompt_distance(void) { return 48; }
 void spartanportgpu_mouse_pause_key(void) {}
+int spartanportgpu_mouse_camera(void) { return 0; }
 int spartanportgpu_mouse_aim_style(void) { return 0; }
 int spartanportgpu_mouse_aim_sensitivity(void) { return 100; }
 unsigned spartanportgpu_button_maps_version(void) { return 1; }

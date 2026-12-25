@@ -4,12 +4,31 @@
 # bin/Eyes of Heaven Game.exe (the build's spartanport-probe.exe) and every MSYS2 CLANG64 DLL it loads, NVIDIA DLSS (Streamline DLLs from
 # STREAMLINE_BIN), AMD FSR 4's model (fsr4_shaders, tools/fetch_fsr4_assets.sh), README.txt and the
 # licences. No Python, no Git Bash, no game files.
-# Run after `bash build.sh`. The player's data (user/: saves, settings, caches, logs) is kept when the
+# server.txt: the online server the launcher's Play Online signs in to. Without an argument it is the first one of
+# gpu/netshim/spartanport_server_keys.h. Beta 6 went out without this file and nobody could play online (2026-12-25).
+# Usage, after `bash build.sh`: package_eoh.sh [SERVER:PORT]. The player's data (user/: saves, settings, caches, logs) is kept when the
 # folder is refreshed.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 source ./msys2-env.sh
 [[ -f out/spartanport-probe.exe && -f "out/Eyes of Heaven.exe" ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
+
+keys=$(tr -d '\r' < gpu/netshim/spartanport_server_keys.h)
+server=${1:-$(sed -nE 's/^ *\{"([^"]+)", ([0-9]+), ".*/\1:\2/p' <<< "$keys" | head -1)}
+[[ $server =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "package_eoh.sh: no online server for server.txt ('$server')." >&2; exit 1; }
+# A public server whose key the game doesn't know is signed in to unencrypted, without a word: never by accident.
+known=
+case ${server%:*} in
+SERVER-ADDRESS-HERE | localhost | 127.* | 10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) ;;
+*)
+    port=31313; [[ $server != *:* ]] || port=${server##*:}
+    known=$(grep -F "{\"${server%:*}\", $port, \"" <<< "$keys" | cut -d'"' -f4 || true)
+    if [[ -z $known && ${EOH_PLAIN_SIGNIN:-} != 1 ]]; then
+        echo "package_eoh.sh: $server has no line in gpu/netshim/spartanport_server_keys.h (tools/server/make-keys.sh prints it)." >&2
+        echo "Players would sign in unencrypted. If that is meant: EOH_PLAIN_SIGNIN=1" >&2
+        exit 1
+    fi ;;
+esac
 
 name=eyes-of-heaven-windows
 dest=out/stage-eoh/$name
@@ -20,6 +39,10 @@ llvm-strip --strip-debug -o "$dest/bin/Eyes of Heaven Game.exe" out/spartanport-
 ldd "$dest/bin/Eyes of Heaven Game.exe" | awk '/\/clang64\/bin\// {print $3}' | sort -u | while read -r dll; do
     cp -u "$dll" "$dest/bin/"
 done
+if [[ -n $known ]] && ! grep -qaF -- "$known" "$dest/bin/Eyes of Heaven Game.exe"; then # built before the line was added
+    echo "package_eoh.sh: the built game doesn't know the key of $server. Build it again first." >&2; exit 1
+fi
+printf '%s\r\n' "$server" > "$dest/server.txt"
 cp LICENSE "$dest/"
 cp packaging/windows/README-EoH.txt "$dest/README.txt"
 # How RecompLauncher sets the game up and starts it (its docs/DEVELOPERS.md); it reads only the file in the release.
@@ -41,6 +64,13 @@ for f in "${dlss_files[@]}"; do cp "$streamline/$f" "$dest/bin/"; done
 [[ $(find fsr4_shaders/opt -name '*.spv' 2>/dev/null | wc -l) -ge 24 ]] ||
     { echo 'Missing fsr4_shaders/opt: run bash tools/fsr4_optimize.sh' >&2; exit 1; }
 cp -r fsr4_shaders "$dest/"
+# The shader list (which shaders and pipelines to prepare on the first start; no game code), beside the game program.
+# A list this build would refuse makes every player build shaders while fighting: stop here instead.
+[[ -f shaders/CUSA04909.spm ]] || { echo 'Missing shaders/CUSA04909.spm (gpu/tools/shader_manifest.cpp builds it)' >&2; exit 1; }
+ninja -C out/gpu shader-manifest >/dev/null
+out/gpu/shader-manifest.exe info shaders/CUSA04909.spm
+mkdir -p "$dest/bin/shaders"
+cp shaders/CUSA04909.spm "$dest/bin/shaders/"
 mkdir -p "$dest/licenses"
 cp "$streamline/nvngx_dlss.license.txt" "$streamline/reflex.license.txt" "$dest/licenses/"
 cp gpu/third_party/streamline/LICENSE.txt "$dest/licenses/streamline.txt"
@@ -65,7 +95,7 @@ fi
 mkdir -p dist
 rm -f "dist/$name.zip"
 # Python's zipfile, not PowerShell's Compress-Archive: that one stores folder\file with backslashes.
-python -I packaging/windows/make_zip.py "out/stage-eoh/$name" "dist/$name.zip"
+python -I packaging/windows/make_zip.py "out/stage-eoh/$name" "dist/$name.zip" server.txt
 # Refresh dist/$name for testing, keeping user/ (only while nothing runs from it).
 play=dist/$name
 running=$(powershell -NoProfile -Command \

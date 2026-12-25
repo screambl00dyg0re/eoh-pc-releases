@@ -1,3 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 524035c..db1c84c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -68,6 +68,7 @@ set(SOURCES
+     src/client_session.h
+     src/protocol.h
+     src/stream_extractor.h
++    src/tls_listener.h
+     src/database.cpp
+     src/database.h
+     src/cmd_account.cpp
 diff --git a/src/abuse_limits.h b/src/abuse_limits.h
 new file mode 100644
 index 0000000..c7d4a2c
@@ -158,10 +170,18 @@ index 0000000..c7d4a2c
 +    int m_dayAccounts = 0;
 +};
 diff --git a/src/client_session.cpp b/src/client_session.cpp
-index 2138c6c..14e7eb6 100644
+index 2138c6c..e762e94 100644
 --- a/src/client_session.cpp
 +++ b/src/client_session.cpp
-@@ -41,7 +41,8 @@ bool DeleteAccountAndArtifacts(Database& db, SharedState* shared, int64_t userId
+@@ -5,6 +5,7 @@
+ #include <QDateTime>
+ #include <QJsonDocument>
+ #include <QJsonObject>
++#include <QSslSocket>
+ #include <QTimer>
+ #include "client_session.h"
+ #include "client_version_rules.h"
+@@ -41,7 +42,8 @@ bool DeleteAccountAndArtifacts(Database& db, SharedState* shared, int64_t userId
  
  ClientSession::ClientSession(QTcpSocket* socket, SharedState* shared, const QString& dbPath,
                               bool isSsl, QObject* parent)
@@ -171,7 +191,7 @@ index 2138c6c..14e7eb6 100644
        m_db(std::make_unique<Database>(QString("sess_%1").arg(reinterpret_cast<quintptr>(this)))) {
      m_socket->setParent(this);
      m_db->Open(dbPath);
-@@ -49,7 +50,9 @@ ClientSession::ClientSession(QTcpSocket* socket, SharedState* shared, const QStr
+@@ -49,9 +51,29 @@ ClientSession::ClientSession(QTcpSocket* socket, SharedState* shared, const QStr
      connect(m_socket, &QTcpSocket::readyRead, this, &ClientSession::OnReadyRead);
      connect(m_socket, &QTcpSocket::disconnected, this, &ClientSession::OnDisconnected);
  }
@@ -181,21 +201,28 @@ index 2138c6c..14e7eb6 100644
 +}
  
  void ClientSession::Start() {
-     // Send ServerInfo packet
-@@ -62,6 +65,12 @@ void ClientSession::Start() {
-     m_socket->write(si);
-     m_socket->flush();
- 
-+    // eoh: every connection costs a thread; one that never signs in must not keep it.
++    // eoh: every connection costs a thread; one that never signs in must not keep it. Counts from before the
++    // handshake. A connection that is already closed says nothing more, so OnDisconnected is called here too.
 +    QTimer::singleShot(AbuseLimits::SignInSeconds * 1000, this, [this]() {
-+        if (!m_authenticated)
-+            m_socket->abort();
++        if (m_authenticated)
++            return;
++        m_socket->abort();
++        OnDisconnected();
 +    });
++    if (m_isSsl) { // eoh
++        auto* tls = static_cast<QSslSocket*>(m_socket);
++        connect(tls, &QSslSocket::encrypted, this, &ClientSession::Greet);
++        tls->startServerEncryption();
++    } else {
++        Greet();
++    }
++}
 +
-     const char* mode = m_isSsl ? "TLS" : "plain";
-     qInfo() << "Client connected (" << mode << ") from" << m_socket->peerAddress().toString();
- }
-@@ -70,6 +79,8 @@ void ClientSession::OnReadyRead() {
++void ClientSession::Greet() {
+     // Send ServerInfo packet
+     QByteArray si;
+     si.append(static_cast<char>(static_cast<uint8_t>(PacketType::ServerInfo)));
+@@ -70,6 +92,8 @@ void ClientSession::OnReadyRead() {
      m_readBuf.append(m_socket->readAll());
  
      while (m_readBuf.size() >= static_cast<int>(HEADER_SIZE)) {
@@ -204,7 +231,7 @@ index 2138c6c..14e7eb6 100644
          // Parse header
          const uint8_t* hdr = reinterpret_cast<const uint8_t*>(m_readBuf.constData());
  
-@@ -89,9 +100,12 @@ void ClientSession::OnReadyRead() {
+@@ -89,9 +113,12 @@ void ClientSession::OnReadyRead() {
          uint64_t pktId;
          std::memcpy(&pktId, hdr + 7, 8);
  
@@ -220,7 +247,17 @@ index 2138c6c..14e7eb6 100644
              return;
          }
          if (m_readBuf.size() < static_cast<int>(pktSize))
-@@ -174,7 +188,9 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
+@@ -105,6 +132,9 @@ void ClientSession::OnReadyRead() {
+ }
+ 
+ void ClientSession::OnDisconnected() {
++    if (m_gone)
++        return; // eoh
++    m_gone = true;
+     CleanupOnDisconnect();
+     emit Disconnected();
+ }
+@@ -174,7 +204,9 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
      // Terminate is always allowed regardless of auth state.
      // Send the reply first, then close — client expects the reply byte.
      if (cmd == CommandType::Terminate) {
@@ -231,7 +268,7 @@ index 2138c6c..14e7eb6 100644
          return ErrorType::NoError;
      }
  
-@@ -194,6 +210,8 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
+@@ -194,6 +226,8 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
      // ComId; peek it (non-consuming) so the handler's own parse is undisturbed.
      if (LeadsWithComId(cmd)) {
          const QByteArray cid = se.peekBytes(12);
@@ -240,7 +277,7 @@ index 2138c6c..14e7eb6 100644
          if (cid.size() == 12) {
              const QString comId = QString::fromLatin1(cid.constData(), cid.size());
              if (!comId.isEmpty()) {
-@@ -223,7 +241,8 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
+@@ -223,7 +257,8 @@ ErrorType ClientSession::DispatchCommand(CommandType cmd, StreamExtractor& se, Q
      // Authenticated commands.
      switch (cmd) {
      case CommandType::Login:
@@ -250,7 +287,7 @@ index 2138c6c..14e7eb6 100644
      case CommandType::Create:
          return CmdCreate(se, reply);
      case CommandType::Delete:
-@@ -506,6 +525,7 @@ void ClientSession::CleanupOnDisconnect() {
+@@ -506,6 +541,7 @@ void ClientSession::CleanupOnDisconnect() {
  
      // Leave any matchmaking room before tearing down the client entry
      CleanupMatchingOnDisconnect();
@@ -259,7 +296,7 @@ index 2138c6c..14e7eb6 100644
  
      // A user's joined-session state is linked to presence: going offline
 diff --git a/src/client_session.h b/src/client_session.h
-index f2dc23c..c836f4c 100644
+index f2dc23c..1863b02 100644
 --- a/src/client_session.h
 +++ b/src/client_session.h
 @@ -19,6 +19,7 @@
@@ -278,7 +315,15 @@ index f2dc23c..c836f4c 100644
      WorldsService* worlds = nullptr;
      ScoreboardsService* scoreboards = nullptr;
      ClientVersionsService* clientVersions = nullptr;
-@@ -392,8 +394,11 @@ private:
+@@ -262,6 +264,7 @@ public:
+     ~ClientSession();
+ 
+     void Start();
++    void Greet(); // eoh: the first packet, once the connection is encrypted or plain
+     void CleanupOnDisconnect();
+     void SendPacket(const QByteArray& pkt);
+     static bool IsValidNpid(const QString& npid);
+@@ -392,11 +395,15 @@ private:
      void CleanupMatchingOnDisconnect();
      void ResetMatchingRoomState(uint64_t roomId);
      void GetSelfSignalingAddr(QString& addr, uint16_t& port) const;
@@ -290,6 +335,10 @@ index f2dc23c..c836f4c 100644
      bool m_isSsl = true;
      SharedState* m_shared;
      bool m_authenticated = false;
++    bool m_gone = false; // eoh: OnDisconnected was here
+     bool m_matching2RefusalLogged = false;
+     bool m_versionReported = false;
+     QString m_reportedVersion;
 diff --git a/src/cmd_account.cpp b/src/cmd_account.cpp
 index ce7f5e7..e2cd421 100644
 --- a/src/cmd_account.cpp
@@ -735,6 +784,46 @@ index 7089738..d9c1af3 100644
      auto tdb = tusDb(m_db.get());
  
      // Resolve write target. Virtual user wins; then account id (must be self);
+diff --git a/src/config.cpp b/src/config.cpp
+index daa9ee7..83f4cb2 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -102,6 +102,8 @@ void ConfigManager::Parse(const QString& path) {
+     m_unsecured_port = str("UnsecuredPort", "31313");
+     m_matchingUdpPort = str("MatchingUdpPort", "31314");
+     m_webapiPort = str("WebApiPort", "31315");
++    m_tls = {str("TlsPort", ""), str("TlsWebApiPort", ""), str("TlsCertificateFile", "tls/server.crt"),
++             str("TlsKeyFile", "tls/server.key")}; // eoh
+     m_statsEnabled = boolean("StatsEnabled", true);
+     m_matching2Enabled = boolean("Matching2Enabled", false);
+     bool maxOk = false;
+diff --git a/src/config.h b/src/config.h
+index 0e18afd..0fefcef 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -30,6 +30,14 @@ public:
+         QReadLocker lk(&m_lock);
+         return m_webapiPort;
+     }
++    // eoh: the encrypted listeners (TLS 1.3); no port, no listener.
++    struct Tls {
++        QString port, webPort, certificateFile, keyFile;
++    };
++    Tls GetTls() const {
++        QReadLocker lk(&m_lock);
++        return m_tls;
++    }
+     bool IsStatsEnabled() const {
+         QReadLocker lk(&m_lock);
+         return m_statsEnabled;
+@@ -193,6 +201,7 @@ private:
+     QString m_unsecured_port = "31313";
+     QString m_matchingUdpPort = "31314";
+     QString m_webapiPort = "31315";
++    Tls m_tls; // eoh
+     bool m_statsEnabled = true;
+     bool m_matching2Enabled = false;
+     bool m_trophiesEnabled = true;
 diff --git a/src/game_custom_data_db.cpp b/src/game_custom_data_db.cpp
 index c2f8650..1dc68a6 100644
 --- a/src/game_custom_data_db.cpp
@@ -837,13 +926,69 @@ index 5926681..529ea41 100644
  
      return resp;
 diff --git a/src/server.cpp b/src/server.cpp
-index 7cb0c1d..ab5d27a 100644
+index 7cb0c1d..c790f0c 100644
 --- a/src/server.cpp
 +++ b/src/server.cpp
-@@ -302,6 +302,13 @@ void ShadNetServer::OnNewUnsecuredConnection() {
-         QTcpSocket* sock = m_unsecuredServer->nextPendingConnection();
+@@ -23,13 +23,13 @@
+ #include "score_db.h"
+ #include "scoreboards_service.h"
+ #include "server.h"
++#include "tls_listener.h"
+ #include "tss_files.h"
+ #include "worlds_service.h"
+ 
+ ShadNetServer::ShadNetServer(QObject* parent)
+     : QObject(parent), m_unsecuredServer(new QTcpServer(this)) {
+-    connect(m_unsecuredServer, &QTcpServer::newConnection, this,
+-            &ShadNetServer::OnNewUnsecuredConnection);
++    connect(m_unsecuredServer, &QTcpServer::newConnection, this, &ShadNetServer::OnNewConnection);
+ }
+ 
+ ShadNetServer::~ShadNetServer() {
+@@ -106,6 +106,20 @@ bool ShadNetServer::Start(ConfigManager* config) {
+         qCritical() << "Plain TCP listen failed:" << m_unsecuredServer->errorString();
+     }
+ 
++    // eoh: the same, encrypted, for games that know this server's key.
++    if (const auto tls = config->GetTls(); !tls.port.isEmpty()) {
++        const auto configuration = TlsListener::Load(tls.certificateFile, tls.keyFile);
++        if (configuration) {
++            m_tlsServer = new TlsListener(*configuration, TlsListener::Handshake::Later, this);
++            connect(m_tlsServer, &QTcpServer::newConnection, this, &ShadNetServer::OnNewConnection);
++        }
++        if (m_tlsServer && m_tlsServer->listen(addr, tls.port.toUShort()))
++            qInfo().noquote() << "Encrypted TCP listener on port" << tls.port;
++        else
++            qCritical() << "No encrypted sign-in:"
++                        << (m_tlsServer ? m_tlsServer->errorString() : "the key or the certificate can't be used");
++    }
++
+     // Start matching/STUN UDP server only when Matching2 is enabled.
+     if (config->IsMatching2Enabled()) {
+         m_stunServer = new StunServer(&m_shared, this);
+@@ -131,6 +145,8 @@ bool ShadNetServer::Start(ConfigManager* config) {
+ void ShadNetServer::Stop() {
+     if (m_unsecuredServer->isListening())
+         m_unsecuredServer->close();
++    if (m_tlsServer)
++        m_tlsServer->close();
+ }
+ 
+ // Score subsystem init
+@@ -297,11 +313,19 @@ void ShadNetServer::SpawnSession(QTcpSocket* socket, bool isSsl) {
+     thread->start();
+ }
+ 
+-void ShadNetServer::OnNewUnsecuredConnection() {
+-    while (m_unsecuredServer->hasPendingConnections()) {
+-        QTcpSocket* sock = m_unsecuredServer->nextPendingConnection();
++void ShadNetServer::OnNewConnection() {
++    auto* server = static_cast<QTcpServer*>(sender()); // eoh: the plain or the encrypted one
++    while (server->hasPendingConnections()) {
++        QTcpSocket* sock = server->nextPendingConnection();
          // Disconnect from the server's parent so spawnSession can reparent it
          sock->setParent(nullptr);
+-        SpawnSession(sock, /*isSsl=*/false);
 +        const QString ip = AbuseLimits::Ip(sock->peerAddress());
 +        if (!m_shared.limits.Connected(ip)) { // eoh
 +            qWarning() << "Too many connections, refused one from" << ip;
@@ -851,9 +996,30 @@ index 7cb0c1d..ab5d27a 100644
 +            sock->deleteLater();
 +            continue;
 +        }
-         SpawnSession(sock, /*isSsl=*/false);
++        SpawnSession(sock, /*isSsl=*/server == m_tlsServer);
      }
  }
+diff --git a/src/server.h b/src/server.h
+index f3879e1..5ecceca 100644
+--- a/src/server.h
++++ b/src/server.h
+@@ -37,7 +37,7 @@ public:
+     }
+ 
+ private slots:
+-    void OnNewUnsecuredConnection();
++    void OnNewConnection();
+ 
+ private:
+     void SpawnSession(QTcpSocket* socket, bool isSsl);
+@@ -46,6 +46,7 @@ private:
+ 
+     ConfigManager* m_config = nullptr;
+     QTcpServer* m_unsecuredServer = nullptr; // plain TCP connections
++    QTcpServer* m_tlsServer = nullptr;       // eoh: encrypted ones
+     SharedState m_shared;
+     std::unique_ptr<WorldsService> m_worlds;
+     std::unique_ptr<ScoreboardsService> m_scoreboards;
 diff --git a/src/shadnet.proto b/src/shadnet.proto
 index 5db29f6..4ae6e84 100644
 --- a/src/shadnet.proto
@@ -974,6 +1140,100 @@ index 93d9bf6..c74f1c5 100644
      }
  
      // Reply: ext_ip(4 bytes network order) + ext_port(2 bytes network order)
+diff --git a/src/tls_listener.h b/src/tls_listener.h
+new file mode 100644
+index 0000000..a6015fa
+--- /dev/null
++++ b/src/tls_listener.h
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// eoh: listens for encrypted connections (TLS 1.3). Not QSslServer: there, unfinished handshakes of all strangers
++// together share one limit of 30, so a few that stay silent keep everybody out.
++#pragma once
++#include <optional>
++#include <QFile>
++#include <QHash>
++#include <QSslCertificate>
++#include <QSslConfiguration>
++#include <QSslKey>
++#include <QSslSocket>
++#include <QTcpServer>
++#include <QTimer>
++#include "abuse_limits.h"
++
++class TlsListener : public QTcpServer {
++public:
++    // Later: hands over the connection as it comes in; the receiver starts the handshake, in its own thread and
++    // within its own limits. First: only connections whose handshake is done.
++    enum class Handshake { Later, First };
++
++    TlsListener(const QSslConfiguration& configuration, Handshake handshake, QObject* parent)
++        : QTcpServer(parent), m_configuration(configuration), m_handshake(handshake) {}
++
++    // The server's certificate and private key (PEM files); nothing when they can't be used.
++    static std::optional<QSslConfiguration> Load(const QString& certificateFile, const QString& keyFile) {
++        QFile certificate(certificateFile), key(keyFile);
++        if (!certificate.open(QIODevice::ReadOnly) || !key.open(QIODevice::ReadOnly))
++            return {};
++        QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
++        configuration.setLocalCertificate(QSslCertificate(&certificate, QSsl::Pem));
++        configuration.setPrivateKey(QSslKey(&key, QSsl::Ec, QSsl::Pem));
++        configuration.setProtocol(QSsl::TlsV1_3OrLater);
++        configuration.setPeerVerifyMode(QSslSocket::VerifyNone); // players sign in with a password
++        if (configuration.localCertificate().isNull() || configuration.privateKey().isNull() ||
++            !QSslSocket::supportsSsl())
++            return {};
++        return configuration;
++    }
++
++protected:
++    void incomingConnection(qintptr descriptor) override {
++        auto* socket = new QSslSocket(this);
++        if (!socket->setSocketDescriptor(descriptor)) {
++            delete socket;
++            return;
++        }
++        socket->setSslConfiguration(m_configuration);
++        if (m_handshake == Handshake::Later) {
++            addPendingConnection(socket);
++            return;
++        }
++        const QString ip = AbuseLimits::Ip(socket->peerAddress());
++        if (m_all >= MaxHandshakes || m_open.value(ip) >= MaxHandshakesPerIp) {
++            socket->abort();
++            delete socket;
++            return;
++        }
++        ++m_all;
++        ++m_open[ip];
++        const auto done = [this, ip]() {
++            --m_all;
++            if (--m_open[ip] <= 0)
++                m_open.remove(ip);
++        };
++        connect(socket, &QObject::destroyed, this, done);
++        connect(socket, &QSslSocket::disconnected, this, [socket]() { socket->deleteLater(); });
++        connect(socket, &QSslSocket::encrypted, this, [this, socket, done]() {
++            socket->disconnect(this); // so done is called once
++            done();
++            addPendingConnection(socket);
++        });
++        QTimer::singleShot(HandshakeSeconds * 1000, socket, [socket]() {
++            if (!socket->isEncrypted()) {
++                socket->abort();
++                socket->deleteLater();
++            }
++        });
++        socket->startServerEncryption();
++    }
++
++private:
++    static constexpr int MaxHandshakes = 200, MaxHandshakesPerIp = 16, HandshakeSeconds = 5;
++    QSslConfiguration m_configuration;
++    Handshake m_handshake;
++    QHash<QString, int> m_open;
++    int m_all = 0;
++};
 diff --git a/src/webapi/webapi_routes_game_custom_data.cpp b/src/webapi/webapi_routes_game_custom_data.cpp
 index d6f9e47..94094e1 100644
 --- a/src/webapi/webapi_routes_game_custom_data.cpp
@@ -1053,10 +1313,10 @@ index fd3b8f2..8abb711 100644
              inv.invitationId =
                  QStringLiteral("002-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
 diff --git a/src/webapi/webapi_server.cpp b/src/webapi/webapi_server.cpp
-index cb5832e..7d2eb5a 100644
+index cb5832e..cec71a8 100644
 --- a/src/webapi/webapi_server.cpp
 +++ b/src/webapi/webapi_server.cpp
-@@ -4,6 +4,8 @@
+@@ -4,11 +4,14 @@
  
  #include <QDebug>
  #include <QHostAddress>
@@ -1065,7 +1325,13 @@ index cb5832e..7d2eb5a 100644
  #include <QHttpServerRequest>
  #include <QHttpServerResponder>
  #include <QHttpServerResponse>
-@@ -34,6 +36,14 @@ bool WebApiServer::Start(ConfigManager* config, const QString& dbPath, SharedSta
+ #include <QJsonDocument>
+ #include <QJsonObject>
++#include "tls_listener.h"
+ #include "webapi_auth.h"
+ #include "webapi_routes_authcode.h"
+ #include "webapi_routes_commerce.h"
+@@ -34,6 +37,14 @@ bool WebApiServer::Start(ConfigManager* config, const QString& dbPath, SharedSta
      }
  
      m_http = std::make_unique<QHttpServer>(this);
@@ -1080,3 +1346,33 @@ index cb5832e..7d2eb5a 100644
      RegisterRoutes();
  
      m_tcp = std::make_unique<QTcpServer>(this);
+@@ -52,6 +63,17 @@ bool WebApiServer::Start(ConfigManager* config, const QString& dbPath, SharedSta
+     }
+ 
+     qInfo().nospace().noquote() << "WebApiServer listening on: " << host << ":" << port;
++
++    // eoh: the same routes, encrypted, for games that know this server's key.
++    if (const auto tls = m_config->GetTls(); !tls.webPort.isEmpty()) {
++        if (const auto configuration = TlsListener::Load(tls.certificateFile, tls.keyFile))
++            m_tls = std::make_unique<TlsListener>(*configuration, TlsListener::Handshake::First, this);
++        if (m_tls && m_tls->listen(QHostAddress(host), tls.webPort.toUShort()) && m_http->bind(m_tls.get()))
++            qInfo().noquote() << "WebApiServer: encrypted on port" << tls.webPort;
++        else
++            qCritical() << "WebApiServer: no encrypted port:"
++                        << (m_tls ? m_tls->errorString() : "the key or the certificate can't be used");
++    }
+     return true;
+ }
+ 
+diff --git a/src/webapi/webapi_server.h b/src/webapi/webapi_server.h
+index 0c707e4..cd7e276 100644
+--- a/src/webapi/webapi_server.h
++++ b/src/webapi/webapi_server.h
+@@ -27,6 +27,7 @@ private:
+     ConfigManager* m_config = nullptr;
+     std::unique_ptr<QHttpServer> m_http;
+     std::unique_ptr<QTcpServer> m_tcp;
++    std::unique_ptr<QTcpServer> m_tls; // eoh: encrypted
+     std::unique_ptr<Database> m_db;
+     SharedState* m_shared = nullptr;
+ };

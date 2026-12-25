@@ -859,6 +859,24 @@ bool Instance::CreateDevice() {
         device_chain.unlink<vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE>();
     }
 
+    // SPARTAN_DRIVER_SHADER_CACHE=0 (tests): the driver's own shader cache stays out of it, so this PC
+    // builds pipelines as slowly as one that never ran the game. The driver's files are not touched.
+    vk::DevicePipelineBinaryInternalCacheControlKHR no_driver_cache{.disableInternalCache = vk::True};
+    if (const char* value = std::getenv("SPARTAN_DRIVER_SHADER_CACHE");
+        pipeline_binaries && value && *value == '0') {
+        const bool can = physical_device
+                             .getProperties2<vk::PhysicalDeviceProperties2,
+                                             vk::PhysicalDevicePipelineBinaryPropertiesKHR>()
+                             .get<vk::PhysicalDevicePipelineBinaryPropertiesKHR>()
+                             .pipelineBinaryInternalCacheControl;
+        if (can) {
+            auto& info = device_chain.get<vk::DeviceCreateInfo>();
+            no_driver_cache.pNext = info.pNext;
+            info.pNext = &no_driver_cache;
+        }
+        std::printf("TEST: driver shader cache %s\n", can ? "off" : "cannot be switched off here");
+    }
+
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));

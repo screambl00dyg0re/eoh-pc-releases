@@ -14,24 +14,8 @@
 #include <utility>
 #include <vector>
 #include "common/types.h"
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-using ShadSocketHandle = SOCKET;
-static constexpr ShadSocketHandle SHAD_INVALID_SOCK = INVALID_SOCKET;
-#define SHAD_CLOSE(s) ::closesocket(s)
-#else
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-using ShadSocketHandle = int;
-static constexpr ShadSocketHandle SHAD_INVALID_SOCK = -1;
-#define SHAD_CLOSE(s) ::close(s)
-#endif
+#include "shadnet/client_socket.h"
+#include "spartanport_channel.h"
 
 namespace ShadNet {
 
@@ -42,6 +26,9 @@ static constexpr u32 SHAD_CONNECT_TIMEOUT_MS = 10000; // 10 second connect/hands
 static constexpr u32 SHAD_CONNECT_MAX_ATTEMPTS = 4;
 static constexpr u32 SHAD_CONNECT_RETRY_BACKOFF_MS =
     1000; // base backoff, doubled per retry (cap 8s)
+// spartanport: how long signing in may take once connected. The game starts only after it, so a server
+// that takes the connection and then says nothing must not hold it back.
+static constexpr u32 SHAD_SIGNIN_TIMEOUT_MS = 15000;
 static constexpr u32 SHAD_PROTOCOL_VERSION = 1;
 static constexpr u32 SHAD_MAX_PACKET_SIZE = 0x800000; // 8 MiB
 
@@ -182,6 +169,7 @@ enum class ShadNetState {
     FailureToken,
     FailureProtocol,
     FailureOther,
+    FailureServerKey, // spartanport: encrypted, but not our server's key
 };
 
 // Callback data structures
@@ -311,6 +299,8 @@ public:
     void Stop();
 
     ShadNetState WaitForConnection();
+    // spartanport: waits at most SHAD_SIGNIN_TIMEOUT_MS, then gives FailureServerInfo. Call
+    // WaitForConnection first: the connection's own retries take longer. After a failure, Stop().
     ShadNetState WaitForAuthenticated();
 
     bool IsConnected() const;
@@ -405,7 +395,6 @@ private:
     static u32 GetLE32(const u8* p);
     static u64 GetLE64(const u8* p);
 
-    ShadSocketHandle m_sock = SHAD_INVALID_SOCK;
     std::string m_host;
     u16 m_port = 31313;
     std::string m_npid;
@@ -414,6 +403,7 @@ private:
     bool m_appear_offline = false; // user's Appear-Offline preference (sent at login)
 
     std::atomic<bool> m_terminate{false};
+    SpartanNet::Channel m_channel{&m_terminate}; // spartanport: plain or encrypted
     std::atomic<bool> m_connected{false};
     std::atomic<bool> m_authenticated{false};
     std::atomic<ShadNetState> m_state{ShadNetState::Ok};
@@ -427,7 +417,6 @@ private:
     std::thread m_thread_reader;
     std::thread m_thread_writer;
 
-    std::mutex m_mutex_send_direct;
     std::mutex m_mutex_send_queue;
     std::condition_variable m_cv_send_queue;
     std::vector<std::vector<u8>> m_send_queue;

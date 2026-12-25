@@ -4,6 +4,7 @@
 #include <cstring>
 #include <random>
 #include <httplib.h>
+#include "spartanport_channel_http.h"
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -122,6 +123,7 @@ NpHandler::GameCustomDataResult NpHandler::SendGameCustomData(s32 user_id,
     body += "--" + boundary + "--\r\n";
 
     httplib::Client cli(base_url);
+    SpartanNet::CheckServerKey(cli, base_url);
     cli.set_connection_timeout(5);
     cli.set_read_timeout(20);
     httplib::Headers headers = {{"Authorization", "Bearer " + token}};
@@ -156,6 +158,7 @@ NpHandler::GameCustomDataResult NpHandler::ListReceivedGameCustomData(
     const std::string lang = np_language.empty() ? UserLanguage(user_id) : np_language;
 
     httplib::Client cli(base_url);
+    SpartanNet::CheckServerKey(cli, base_url);
     cli.set_connection_timeout(5);
     cli.set_read_timeout(10);
     const httplib::Headers headers = {{"Authorization", "Bearer " + token},

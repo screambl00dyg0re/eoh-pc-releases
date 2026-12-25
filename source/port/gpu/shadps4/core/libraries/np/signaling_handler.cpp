@@ -41,6 +41,10 @@ constexpr auto kStunPingInterval = std::chrono::seconds(5);
 constexpr s64 kHandshakeConnectTimeoutMs = 30'000;
 constexpr s64 kHandshakeRetransmitMs = 500;
 constexpr s64 kKeepaliveIntervalMs = 45'000;
+// spartanport: connections the other side asked for and our game did not. A match never needs one (each
+// side starts its own when the room fills), so a few are enough, for as long as a slow answer takes.
+constexpr size_t kMaxAskedByPeer = 16;
+constexpr auto kAskedByPeerTimeout = std::chrono::seconds(30);
 
 void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::SignalingControl& pkt);
 void HandleHandshakePacket(u32 from_addr, u16 from_port,
@@ -115,6 +119,17 @@ bool ReadProved(const u8* buf, size_t nbytes, Packet* pkt) {
     return Core::Net::P2P::Proof::Accept(PacketOnlineIdString(pkt->online_id_from), PacketBytes(*pkt),
                                          {buf + sizeof(*pkt), nbytes - sizeof(*pkt)},
                                          std::chrono::steady_clock::now());
+}
+
+// spartanport: this player's connection messages come from here, so its hellos may too (p2p_proof.h).
+void NotePlace(const std::string& from_id, u32 from_addr, u16 from_port) {
+    sockaddr_in in{};
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = from_addr;
+    in.sin_port = from_port;
+    Core::Net::P2P::Proof::NotePlace(
+        from_id, Core::Net::P2P::Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&in), sizeof(in)),
+        std::chrono::steady_clock::now());
 }
 
 void HandleStunEcho(const NpSignaling::StunEcho& echo) {
@@ -453,6 +468,37 @@ void SyncSig1ConnectionsForTransportLocked(s32 transport_id) {
     }
 }
 
+// spartanport: whether this player is in a room of ours.
+bool InOurRoomLocked(std::string_view online_id) {
+    for (u32 id = 1; id <= NpMatching2::ContextManager::kMaxContexts; ++id) {
+        auto ctx = NpHandler::GetInstance().GetMatching2ContextManager().Get(
+            static_cast<NpMatching2::OrbisNpMatching2ContextId>(id));
+        if (!ctx) {
+            continue;
+        }
+        auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+        for (const auto& [room_id, room] : cache->rooms) {
+            for (const auto& [member_id, member] : room.members) {
+                if (member_id != ctx->my_member_id &&
+                    NpSignaling::OnlineIdEqualsString(member.np_id.handle, online_id)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// spartanport: whether one more connection that only the other side asked for may be made.
+bool RoomForAskedByPeerLocked() {
+    size_t count = 0;
+    for (const auto& [transport_id, transport] :
+         NpHandler::GetInstance().GetSignalingState().peer_transports) {
+        count += transport.asked_by_peer_us != 0;
+    }
+    return count < kMaxAskedByPeer;
+}
+
 s32 CreateTransportLocked(const OrbisNpOnlineId& local_online_id,
                           const OrbisNpOnlineId& peer_online_id, const OrbisNpId& peer_npid,
                           u32 addr, u16 port) {
@@ -496,6 +542,7 @@ s32 EnsureTransportLocked(const OrbisNpOnlineId& local_online_id,
             transport.addr = addr;
             transport.port = port;
         }
+        transport.asked_by_peer_us = 0; // our game wants it too
         if (transport.state == NpSignaling::ConnState::Inactive) {
             SetTransportStateLocked(transport, NpSignaling::ConnState::SendingOffer);
             transport.is_initiator = true;
@@ -740,6 +787,7 @@ void CloseConnectionAndDispatchDead(s32 conn_id, s32 sig_error_code, s32 matchin
 
 void CloseTransportAndDispatchDead(s32 transport_id, s32 sig_error_code, s32 matching2_error_code) {
     std::vector<s32> sig1_conns;
+    std::vector<s32> sig1_known; // spartanport: the ones the game was told about or made itself
     {
         NpSignaling::SignalingMutexGuard lock;
         auto* transport = GetTransportLocked(transport_id);
@@ -755,12 +803,15 @@ void CloseTransportAndDispatchDead(s32 transport_id, s32 sig_error_code, s32 mat
             ci.status = NpSignaling::ORBIS_NP_SIGNALING_CONN_STATUS_INACTIVE;
             if (ci.ctx_id != 0) {
                 sig1_conns.push_back(conn_id);
+                if (ci.locally_activated || ci.peer_activated_fired) {
+                    sig1_known.push_back(conn_id);
+                }
             }
         }
     }
 
     QueueMatching2DeadForTransport(transport_id, matching2_error_code);
-    for (const s32 conn_id : sig1_conns) {
+    for (const s32 conn_id : sig1_known) {
         NpSignaling::DispatchConnectionEvent(conn_id, NpSignaling::ORBIS_NP_SIGNALING_EVENT_DEAD,
                                              sig_error_code);
     }
@@ -904,6 +955,7 @@ void ProcessPendingActivations() {
             }
             transport->addr = peer_addr;
             transport->port = peer_port;
+            transport->server_addr = peer_addr;
             SyncSig1StatusLocked(it->second, *transport);
             LOG_DEBUG(Lib_NpSignaling,
                       "Signaling activation resolved: conn={} transport={} peer='{}' "
@@ -944,6 +996,7 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
 
         const s32 transport_id = FindTransportByOnlineIdLocked(from_id);
         if (transport_id != 0) {
+            NotePlace(from_id, from_addr, from_port);
             NpHandler::GetInstance()
                 .GetSignalingState()
                 .peer_transports[transport_id]
@@ -956,7 +1009,8 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
             }
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
-            transport.addr = NpSignaling::Transport::PeerAddrFromPacket(pkt.mapped_addr, from_addr);
+            transport.addr = NpSignaling::Transport::PeerAddrToAnswer(pkt.mapped_addr, from_addr,
+                                                                      transport.server_addr);
             transport.port = from_port;
             transport.peer_activated = true;
             if (transport.state != NpSignaling::ConnState::Established) {
@@ -971,7 +1025,8 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             transport.peer_activated = true;
-            transport.addr = NpSignaling::Transport::PeerAddrFromPacket(pkt.mapped_addr, from_addr);
+            transport.addr = NpSignaling::Transport::PeerAddrToAnswer(pkt.mapped_addr, from_addr,
+                                                                      transport.server_addr);
             transport.port = from_port;
             if (transport.state == NpSignaling::ConnState::SendingOffer ||
                 transport.state == NpSignaling::ConnState::WaitAccept ||
@@ -1040,6 +1095,9 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
         NpSignaling::SignalingMutexGuard lock;
 
         s32 transport_id = FindTransportByOnlineIdLocked(from_id);
+        if (transport_id != 0) {
+            NotePlace(from_id, from_addr, from_port);
+        }
 
         if (kind == NpSignaling::ControlKind::ActivationRequest) {
             const std::string to_id = PacketOnlineIdString(pkt.online_id_to);
@@ -1049,6 +1107,18 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
                     ctx_id = cid;
                     break;
                 }
+            }
+            // spartanport: anyone can send this. It may start a connection only when it is meant for a
+            // player of ours, or comes from someone in our room, and only a few may wait at once.
+            if (transport_id == 0 &&
+                ((ctx_id == 0 && !InOurRoomLocked(from_id)) || !RoomForAskedByPeerLocked())) {
+                static std::atomic<u32> refused{0};
+                if (const u32 n = ++refused; n == 1 || n == 100 || n == 10000) {
+                    LOG_WARNING(Lib_NpSignaling,
+                                "Signaling activation request refused ({} so far): not from our room "
+                                "and not for us, or too many waiting", n);
+                }
+                return;
             }
             OrbisNpOnlineId peer_online_id{};
             SetNpOnlineId(peer_online_id,
@@ -1065,17 +1135,23 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
                                                ORBIS_NP_ONLINEID_MAX_LENGTH));
             }
             if (transport_id == 0) {
-                transport_id = EnsureTransportLocked(
-                    local_online_id, peer_online_id, peer_npid,
-                    NpSignaling::Transport::PeerAddrFromPacket(pkt.mapped_addr, from_addr), from_port);
+                transport_id = EnsureTransportLocked(local_online_id, peer_online_id, peer_npid,
+                                                     from_addr, from_port);
                 if (transport_id < 0) {
                     return;
                 }
+                NpHandler::GetInstance()
+                    .GetSignalingState()
+                    .peer_transports[transport_id]
+                    .asked_by_peer_us = NpSignaling::NowUs();
+                LOG_INFO(Lib_NpSignaling, "Signaling activation request started a connection to '{}'",
+                         from_id);
             }
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             transport.peer_activated = true;
-            transport.addr = NpSignaling::Transport::PeerAddrFromPacket(pkt.mapped_addr, from_addr);
+            transport.addr = NpSignaling::Transport::PeerAddrToAnswer(pkt.mapped_addr, from_addr,
+                                                                      transport.server_addr);
             transport.port = from_port;
             if (transport.state == NpSignaling::ConnState::Inactive) {
                 SetTransportStateLocked(transport, NpSignaling::ConnState::WaitOffer);
@@ -1129,8 +1205,11 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             transport.peer_activated = true;
             if (pkt.mapped_addr != 0) {
-                transport.addr =
-                    NpSignaling::Transport::PeerAddrFromPacket(pkt.mapped_addr, from_addr);
+                transport.addr = NpSignaling::Transport::PeerAddrToAnswer(
+                    pkt.mapped_addr, from_addr, transport.server_addr);
+                if (transport.addr == from_addr) {
+                    transport.port = from_port;
+                }
             }
             const s32 conn_id = FindConnectionByOnlineIdLocked(from_id);
             if (conn_id != 0) {
@@ -1296,10 +1375,27 @@ void StepPendingConnections() {
 
     {
         NpSignaling::SignalingMutexGuard lock;
+        // spartanport: a closed one that the other side had asked for is forgotten here.
+        std::erase_if(NpHandler::GetInstance().GetSignalingState().peer_transports,
+                      [](const auto& entry) {
+                          return entry.second.asked_by_peer_us != 0 &&
+                                 entry.second.state == NpSignaling::ConnState::Inactive;
+                      });
         for (const auto& [transport_id, transport] :
              NpHandler::GetInstance().GetSignalingState().peer_transports) {
             if (transport.status == NpSignaling::ORBIS_NP_SIGNALING_CONN_STATUS_ACTIVE ||
                 transport.state == NpSignaling::ConnState::Inactive) {
+                continue;
+            }
+
+            // spartanport: counted from the request. last_handshake_send_us is renewed by every resend,
+            // so the limit below was never reached. What our game asked for keeps trying: it closes
+            // those itself when the room ends.
+            if (transport.asked_by_peer_us != 0 &&
+                now - transport.asked_by_peer_us >
+                    std::chrono::duration_cast<std::chrono::microseconds>(kAskedByPeerTimeout)
+                        .count()) {
+                timeout.push_back(transport_id);
                 continue;
             }
 
@@ -1694,6 +1790,7 @@ void StartMatching2(NpMatching2::ContextObject& ctx) {
             }
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
+            transport.server_addr = peer_addr;
             if (transport.state == NpSignaling::ConnState::WaitOffer) {
                 SetTransportStateLocked(transport, NpSignaling::ConnState::SendingOffer);
             }

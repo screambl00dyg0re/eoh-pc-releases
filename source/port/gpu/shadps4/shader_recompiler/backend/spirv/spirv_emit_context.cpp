@@ -774,9 +774,14 @@ void EmitContext::DefineOutputs() {
 
 void EmitContext::DefinePushDataBlock() {
     // Create push constants block for instance steps rates
-    const Id struct_type{Name(TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[4],
-                                         U32[4], U32[4], U32[4], U32[2], U32[1], U32[1]),
-                              "AuxData")};
+    const bool motion_addresses = VertexMotion() && MotionVectors::pushed;
+    const Id struct_type{
+        Name(motion_addresses
+                 ? TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[4], U32[4],
+                              U32[4], U32[4], U32[2], U32[1], U32[1], U64, U64)
+                 : TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[4], U32[4],
+                              U32[4], U32[4], U32[2], U32[1], U32[1]),
+             "AuxData")};
     Decorate(struct_type, spv::Decoration::Block);
     MemberName(struct_type, PushData::XOffsetIndex, "xoffset");
     MemberName(struct_type, PushData::YOffsetIndex, "yoffset");
@@ -804,6 +809,14 @@ void EmitContext::DefinePushDataBlock() {
     MemberDecorate(struct_type, PushData::MotionParamIndex, spv::Decoration::Offset, 120U);
     MemberName(struct_type, PushData::SceneSizeIndex, "scene_size");
     MemberDecorate(struct_type, PushData::SceneSizeIndex, spv::Decoration::Offset, 124U);
+    if (motion_addresses) {
+        MemberName(struct_type, PushData::MotionParamsAddressIndex, "motion_params_address");
+        MemberDecorate(struct_type, PushData::MotionParamsAddressIndex, spv::Decoration::Offset,
+                       128U);
+        MemberName(struct_type, PushData::MotionPositionsAddressIndex, "motion_positions_address");
+        MemberDecorate(struct_type, PushData::MotionPositionsAddressIndex, spv::Decoration::Offset,
+                       136U);
+    }
     push_data_block = DefineVar(struct_type, spv::StorageClass::PushConstant);
     Name(push_data_block, "push_data");
     interfaces.push_back(push_data_block);

@@ -1,6 +1,6 @@
 # The code of Heaven's Requiem, the Eyes of Heaven PC port
 
-This folder is the complete source code of **v0.1.0-beta.6**, the version you can download on the [Releases](https://github.com/screambl00dyg0re/eoh-pc-releases/releases) page. It is replaced with every release. Only our own planning notes are left out.
+This folder is the complete source code of **v0.1.0-beta.7**, the version you can download on the [Releases](https://github.com/screambl00dyg0re/eoh-pc-releases/releases) page. It is replaced with every release. Only our own planning notes are left out.
 
 **You don't need any of this to play.** Players only need the Windows zip from the Releases page.
 

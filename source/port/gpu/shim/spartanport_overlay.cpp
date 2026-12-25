@@ -27,6 +27,8 @@
 
 #include <SDL3/SDL.h>
 #include "spartanport_eoh_mods.h"
+#include "spartanport_button_pictures.h"
+#include "spartanport_mouse_buttons.h"
 #include "spartanport_settings.h"
 #include "spartanport_orbs.h"
 #include "spartanport_actors.h"
@@ -37,6 +39,7 @@
 #include "spartanport_trophy_texts.h"
 #include "spartanport_trophy_toast.h"
 #include "../../src/actor_hook.h"
+#include "../../src/eoh_buttons.h"
 #include "../../src/pad_defaults.h"
 
 extern SpartanActorSlot spartanport_actor_slots[2];
@@ -258,7 +261,8 @@ ImGuiKey KeyFromSdl(SDL_Keycode key) {
     }
 }
 
-ImGuiKey KeyFromGamepad(u8 button) {
+// What a controller's button does in the menu: `button` is the one with that job when nothing was moved.
+ImGuiKey MenuKey(int button) {
     const bool swapped = SpartanSettings::Get().menu_confirm_swap.load(std::memory_order_relaxed) != 0;
     switch (button) {
     case SDL_GAMEPAD_BUTTON_SOUTH: return swapped ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
@@ -275,6 +279,43 @@ ImGuiKey KeyFromGamepad(u8 button) {
     case SDL_GAMEPAD_BUTTON_BACK: return ImGuiKey_GamepadBack;
     default: return ImGuiKey_None;
     }
+}
+
+// Controls > Button mapping moves the buttons in here too (owner, 2026-12-24): the button that is the player's Cross
+// says yes. Triggers count as buttons after SDL's own. Without a button for both Cross and Circle the menu keeps the
+// controller's own order, so nobody can lock himself out.
+constexpr int kLeftTrigger = SDL_GAMEPAD_BUTTON_COUNT, kRightTrigger = kLeftTrigger + 1, kPadSources = kRightTrigger + 1;
+struct MenuButtons {
+    std::array<int, kPadSources> job; // the default button whose work this one does; -1: none
+};
+const MenuButtons& MenuButtonsNow(); // below ReadBindings
+ImGuiKey KeyFromGamepad(int button) { return button >= 0 && button < kPadSources ? MenuKey(MenuButtonsNow().job[size_t(button)]) : ImGuiKey_None; }
+// Where the job of `button` is now; itself when nowhere.
+int MenuSource(int button) {
+    const auto& job = MenuButtonsNow().job;
+    if (job[size_t(button)] == button) return button;
+    const auto at = std::find(job.begin(), job.end(), button);
+    return at == job.end() ? button : int(at - job.begin());
+}
+std::array<bool, kPadSources> pad_down{};              // for the menu's pictures of the controller,
+std::array<bool, SDL_SCANCODE_COUNT> key_down{};       // the keyboard
+std::array<bool, 8> mouse_down{};                      // and the mouse, by SDL_BUTTON_
+Uint64 wheel_turned = 0;
+void SeeKeys(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+        if (event.key.scancode < SDL_SCANCODE_COUNT) key_down[size_t(event.key.scancode)] = event.type == SDL_EVENT_KEY_DOWN;
+    } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (event.button.button < mouse_down.size()) mouse_down[event.button.button] = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+    } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+        wheel_turned = SDL_GetTicks();
+    }
+}
+std::array<ImGuiKey, kPadSources> pad_sent{};          // what a held button was in the menu when it went down
+void MenuPress(ImGuiIO& io, int button, bool down) {
+    ImGuiKey& sent = pad_sent[size_t(button)];
+    if (down) sent = KeyFromGamepad(button);
+    if (sent != ImGuiKey_None) io.AddKeyEvent(sent, down);
+    if (!down) sent = ImGuiKey_None;
 }
 
 // Menu search (2026-12-14, after Ship of Harkinian's "Option search"): while the search box holds text,
@@ -950,14 +991,15 @@ void GameTab() {
                  "Your team's health stays full: damage is undone every frame. If you switch it on in the middle "
                  "of a fight, health stays where it is from then on. Takes effect at once.");
         CheckRow("Infinite health (other team)", s.eoh_health_other,
-                 "The opponents' health stays full, so a fight never ends: for practising combos. Takes effect "
+                 "The opponents' health stays full, so a fight never ends: for practicing combos. Takes effect "
                  "at once.");
         CheckRow("Full HH gauge (other team)", s.eoh_full_gauge_other,
                  "The opponents' Heart Heat gauge stays full, so the computer can use Dual Heat Attacks and "
-                 "Great Heat Attacks any time: for practising against them. Takes effect at once.");
-        CheckRow("CPU stands still (other team)", s.eoh_cpu_still,
-                 "Computer-controlled opponents stop acting and stand where they are: for practising combos. "
-                 "Your own team, including a computer partner, plays as usual. Takes effect at once.");
+                 "Great Heat Attacks any time: for practicing against them. Takes effect at once.");
+        static const char* const opponents[] = {"Normal", "Stand still", "Guard", "Jump"};
+        ChoiceRow("Computer opponents", s.eoh_cpu_still, opponents, nullptr, 4,
+                  "Computer-controlled opponents stand where they are, keep guarding or keep jumping: for practice. "
+                  "Your own team, including a computer partner, plays as usual. Takes effect at once.");
         CheckRow("Abilities always ready (your team)", s.eoh_abilities_ready,
                  "Your team's abilities (L1 + a button) and other timed moves skip their wait and can be used "
                  "again at once. Takes effect at once.");
@@ -1268,6 +1310,14 @@ constexpr BindRow kBindRows[] = {
     {"triangle", "Triangle", nullptr}, {"l1", "L1", nullptr}, {"r1", "R1", nullptr}, {"l2", "L2", nullptr},
     {"r2", "R2", nullptr}, {"l3", "L3 (left stick click)", nullptr}, {"r3", "R3 (right stick click)", nullptr},
     {"options", "Options", nullptr}, {"touchpad_right", "Touchpad", nullptr},
+    // Eyes of Heaven's actions: one key or button for what takes two (runtime_pad.c, apply_actions).
+    {"skill_1", "Skill 1 (L1 + Triangle)", nullptr}, {"skill_2", "Skill 2 (L1 + Square)", nullptr},
+    {"skill_3", "Skill 3 (L1 + Circle)", nullptr}, {"skill_4", "Skill 4 (L1 + Cross)", nullptr},
+    {"ex_1", "EX skill (L1 + L2)", nullptr}, {"ex_2", "EX skill (L1 + R2)", nullptr},
+    {"dual_heat", "Dual Heat Attack (L1 + R1)", nullptr}, {"flash_burst", "Flash Burst (L2 + R2)", nullptr},
+    {"stage_object", "Stage object (R2 + Triangle)", nullptr}, {"lock_on", "Lock on, second key", nullptr},
+    {"next_target", "Next target", "Right stick"}, {"prev_target", "Previous target", "Right stick"},
+    {"menu_yes", "Yes, in menus", nullptr}, {"menu_back", "Back, in menus", nullptr},
     {"up", "D-pad up", nullptr}, {"down", "D-pad down", nullptr}, {"left", "D-pad left", nullptr},
     {"right", "D-pad right", nullptr},
     {"move_up", "Left stick up", "Left stick"}, {"move_down", "Left stick down", "Left stick"},
@@ -1286,7 +1336,9 @@ struct {
     std::string button; // the row waiting for a key or button; empty: none
     bool pad = false;
     double until = 0.0;
+    int slot = 0; // with button = kMouseSlot: the place in the list of mouse buttons
 } bind_wait;
+constexpr const char* kMouseSlot = "mouse_slot";
 
 std::string KeyName(SDL_Scancode code) {
     // ',' and '=' separate the map's entries: runtime_pad.c reads these two words instead.
@@ -1317,20 +1369,15 @@ std::string Trimmed(std::string_view text) {
     while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
     return std::string(text);
 }
-const char* DefaultSource(const std::string& button, bool keyboard) {
-    for (const auto& entry : pad_defaults) {
-        if (button == entry.button) return keyboard ? entry.key : entry.pad;
-    }
-    return nullptr;
-}
 // Button -> source, as runtime_pad.c builds it: the defaults, then the map's entries (the last for a
 // button wins; a bad name is skipped there, so here too; "None": no source).
 using BindTable = std::vector<std::pair<std::string, std::string>>;
-BindTable ReadBindings(const std::string& spec, bool keyboard) {
+BindTable ReadBindings(const std::string& own, bool keyboard) {
     BindTable table;
     for (const auto& entry : pad_defaults) {
         if (const char* name = keyboard ? entry.key : entry.pad) table.emplace_back(entry.button, SourceName(name, keyboard));
     }
+    const std::string spec = keyboard ? std::string(SpartanSettings::KeyLayoutMap()) + "," + own : own;
     std::size_t at = 0;
     while (at < spec.size()) {
         std::size_t end = spec.find(',', at);
@@ -1351,12 +1398,44 @@ BindTable ReadBindings(const std::string& spec, bool keyboard) {
     }
     return table;
 }
+const MenuButtons& MenuButtonsNow() {
+    static MenuButtons now;
+    static unsigned version = 0;
+    if (const unsigned newest = SpartanSettings::ButtonMapsVersion(); newest != version) {
+        version = newest;
+        const auto source = [](const std::string& name) {
+            return name == "lefttrigger" ? kLeftTrigger : name == "righttrigger" ? kRightTrigger
+                   : name.empty() ? -1 : int(SDL_GetGamepadButtonFromString(name.c_str()));
+        };
+        now.job.fill(-1);
+        bool yes = false, no = false;
+        for (const auto& [button, name] : ReadBindings(SpartanSettings::GetButtonMaps().pad, false)) {
+            const auto entry = std::ranges::find_if(pad_defaults, [&](const auto& row) { return button == row.button; });
+            if (entry == std::end(pad_defaults) || !entry->pad) continue;
+            const int from = source(name), job = source(entry->pad);
+            // The right stick opens the menu together with a trigger: never a menu button.
+            if (from < 0 || from >= kPadSources || from == SDL_GAMEPAD_BUTTON_RIGHT_STICK || MenuKey(job) == ImGuiKey_None) continue;
+            now.job[size_t(from)] = job;
+            yes |= job == SDL_GAMEPAD_BUTTON_SOUTH, no |= job == SDL_GAMEPAD_BUTTON_EAST;
+        }
+        // Two jobs on one button: the later one won, so look at what is left.
+        yes = yes && std::ranges::count(now.job, int(SDL_GAMEPAD_BUTTON_SOUTH)), no = no && std::ranges::count(now.job, int(SDL_GAMEPAD_BUTTON_EAST));
+        if (!yes || !no) for (int i = 0; i < kPadSources; ++i) now.job[size_t(i)] = i;
+    }
+    return now;
+}
+// What a button is on when nothing was moved: the defaults and the keyboard layout; "" for nothing.
+std::string DefaultSource(const std::string& button, bool keyboard) {
+    for (const auto& [name, source] : ReadBindings({}, keyboard)) {
+        if (name == button) return source;
+    }
+    return {};
+}
 // The map's text: only the buttons whose source is not their default.
 std::string WriteBindings(const BindTable& table, bool keyboard) {
     std::string spec;
     for (const auto& [button, source] : table) {
-        const char* fallback = DefaultSource(button, keyboard);
-        if (source == (fallback ? SourceName(fallback, keyboard) : std::string())) continue;
+        if (source == DefaultSource(button, keyboard)) continue;
         if (!spec.empty()) spec += ',';
         spec += button + "=" + (source.empty() ? std::string("None") : source);
     }
@@ -1380,12 +1459,53 @@ void Bind(const std::string& button, const std::string& source, bool keyboard) {
     }
     const std::string old = mine->second;
     for (auto& [name, bound] : table) {
-        if (name != button && bound == source) bound = old;
+        if (name != button && !source.empty() && bound == source) bound = old;
     }
     mine->second = source;
     spec = WriteBindings(table, keyboard);
+    if (keyboard && !source.empty()) { // no longer an extra mouse button
+        MouseButtons::Slots slots = MouseButtons::Parse(SpartanSettings::MouseButtonsText());
+        const MouseButtons::Slots before = slots;
+        for (auto& slot : slots)
+            if (SourceName(slot.source, true) == source) slot.source.clear();
+        if (slots != before) maps.mouse = MouseButtons::Write(slots);
+    }
     SpartanSettings::SetButtonMaps(maps);
     dirty = true;
+}
+// The list of mouse buttons, at once. One of them that was an action's own key is taken from it, and given back when the
+// list no longer uses it.
+void StoreMouseSlots(const MouseButtons::Slots& slots) {
+    SpartanSettings::ButtonMaps maps = SpartanSettings::GetButtonMaps();
+    BindTable keys = ReadBindings(maps.keys, true);
+    const auto used = [&](const std::string& source) {
+        return std::ranges::any_of(slots, [&](const auto& slot) { return !slot.action.empty() && SourceName(slot.source, true) == source; });
+    };
+    for (auto& [button, source] : keys)
+        if (!source.empty() && used(source)) source.clear();
+    for (auto& [button, source] : keys) {
+        if (!source.empty()) continue;
+        const std::string own = DefaultSource(button, true);
+        const bool free = !own.empty() && !used(own) && std::ranges::none_of(keys, [&](const auto& key) { return key.second == own; });
+        if (free) source = own;
+    }
+    maps.keys = WriteBindings(keys, true);
+    const std::string text = MouseButtons::Write(slots);
+    maps.mouse = slots == MouseButtons::Parse(SpartanSettings::MouseButtonsDefault()) ? std::string() : text;
+    SpartanSettings::SetButtonMaps(maps);
+    dirty = true;
+}
+// One place in the list; an empty `source` keeps its button unless `both`. A button is in the list once.
+void SetMouseSlot(int at, const std::string& source, const std::string& action, bool both = false) {
+    MouseButtons::Slots slots = MouseButtons::Parse(SpartanSettings::MouseButtonsText());
+    MouseButtons::Slot& mine = slots[size_t(at)];
+    if (both || !source.empty()) {
+        for (auto& slot : slots)
+            if (&slot != &mine && !source.empty() && SourceName(slot.source, true) == source) slot.source = mine.source;
+        mine.source = source;
+    }
+    mine.action = action;
+    StoreMouseSlots(slots);
 }
 // Controller buttons as both families call them.
 const char* PadLabel(const std::string& source) {
@@ -1426,12 +1546,14 @@ bool BindEvent(const SDL_Event& event) {
         break;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if (event.button.button == SDL_BUTTON_LEFT) {
+        // Eyes of Heaven attacks with the left button; elsewhere, and for a controller's box, it cancels.
+        if (event.button.button == SDL_BUTTON_LEFT && (bind_wait.pad || !IsEoh() || bind_wait.button == kMouseSlot)) {
             bind_wait.button.clear();
             return false;
         }
         if (bind_wait.pad) return true;
-        source = event.button.button == SDL_BUTTON_RIGHT ? "Mouse Right"
+        source = event.button.button == SDL_BUTTON_LEFT    ? "Mouse Left"
+                 : event.button.button == SDL_BUTTON_RIGHT ? "Mouse Right"
                  : event.button.button == SDL_BUTTON_MIDDLE ? "Mouse Middle"
                  : event.button.button == SDL_BUTTON_X1    ? "Mouse Back"
                  : event.button.button == SDL_BUTTON_X2    ? "Mouse Forward"
@@ -1454,7 +1576,10 @@ bool BindEvent(const SDL_Event& event) {
     default:
         return false;
     }
-    if (!source.empty()) {
+    if (!source.empty() && bind_wait.button == kMouseSlot) {
+        SetMouseSlot(bind_wait.slot, source, MouseButtons::Parse(SpartanSettings::MouseButtonsText())[size_t(bind_wait.slot)].action);
+        bind_wait.button.clear();
+    } else if (!source.empty()) {
         Bind(bind_wait.button, source, !bind_wait.pad);
         bind_wait.button.clear();
     }
@@ -2226,7 +2351,7 @@ void LoadingScreen() {
                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
     const u32 done = loading_done, total = loading_total;
     ImGui::SetWindowFontScale(1.6f);
-    UiText(total ? "Loading shader cache..." : "Preparing graphics...");
+    UiText("Preparing graphics...");
     ImGui::SetWindowFontScale(1.0f);
     if (total) {
         char count[64];
@@ -3498,6 +3623,12 @@ void StartNotifications() {
     ApplyLanguage(SpartanUi::language);
 }
 
+// Places for pictures on the graphics card. Each size of a picture takes one. Without a free place the backend draws the
+// picture with whatever was bound last, and the letters' sheet cannot grow: the whole menu breaks (owner, 2026-12-25:
+// 200 places, 184 of them the 46 trophy icons in four sizes). tests/test_menu_pictures.sh counts them.
+// The most there can be: 128 trophies x 4, save pictures 33 x 2, the Eyes of Heaven menu 66, notifications about 10.
+constexpr u32 kPictureSlots = 1024;
+
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) {
     std::scoped_lock lock{imgui_mutex};
     if (initialized) {
@@ -3525,10 +3656,11 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.Device = instance.GetDevice();
     info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
     info.Queue = instance.GetGraphicsQueue();
-    // Font atlas plus the save list pictures (up to 33, and a closed list's until freed), the trophy
-    // icons (35), the notifications' own pictures (a badge and up to 5 animations) and the Eyes of Heaven
-    // menu's (27).
-    info.DescriptorPoolSize = 200;
+    info.DescriptorPoolSize = kPictureSlots;
+    info.CheckVkResultFn = [](VkResult err) { // never silent: a picture without a place is drawn as the letters' sheet
+        static int told = 0;
+        if (err != VK_SUCCESS && told++ < 5) std::printf("Overlay: ERROR %d from Vulkan, the menu may look broken\n", int(err));
+    };
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
     info.UseDynamicRendering = true;
@@ -3641,6 +3773,7 @@ bool HandleEvent(const SDL_Event& event) {
     if (!initialized) {
         return false;
     }
+    SeeKeys(event);
     if (choice_active && !menu_open) {
         return HandleChoiceEvent(event);
     }
@@ -3704,6 +3837,7 @@ bool HandleEvent(const SDL_Event& event) {
         }
         if (down && !event.key.repeat &&
             (IsMenuKey(event.key.key) || (is_open && event.key.key == SDLK_ESCAPE && !(menu_open && IsEoh())))) {
+            last_input_pad = false;
             SetOpen(IsMenuKey(event.key.key) ? !is_open : false);
             return true;
         }
@@ -3723,6 +3857,8 @@ bool HandleEvent(const SDL_Event& event) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         const bool down = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         const u8 button = event.gbutton.button;
+        if (button >= SDL_GAMEPAD_BUTTON_COUNT) return false;
+        pad_down[button] = down;
         last_input_pad = true;
         const SDL_GamepadType type = SDL_GetGamepadTypeForID(event.gbutton.which);
         pad_family = type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5 ? 0 : 1;
@@ -3745,9 +3881,7 @@ bool HandleEvent(const SDL_Event& event) {
         if (!is_open) {
             return false;
         }
-        if (const ImGuiKey key = KeyFromGamepad(button); key != ImGuiKey_None) {
-            io.AddKeyEvent(key, down);
-        }
+        MenuPress(io, button, down);
         if (!down && (button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST)) {
             // The press may have swapped confirm and cancel: neither may stay held.
             io.AddKeyEvent(ImGuiKey_GamepadFaceDown, false);
@@ -3773,7 +3907,9 @@ bool HandleEvent(const SDL_Event& event) {
                 SetOpen(!is_open);
                 return true;
             }
+            const bool moved = down != l2_down;
             l2_down = down;
+            if (is_open && moved) MenuPress(io, kLeftTrigger, down);
         } else if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
             const bool down = event.gaxis.value > 16000;
             if (down && !r2_down && r3_down && !is_open && trophy_ready) {
@@ -3786,7 +3922,9 @@ bool HandleEvent(const SDL_Event& event) {
                 SetOpen(false);
                 return true;
             }
+            const bool moved = down != r2_down;
             r2_down = down;
+            if (is_open && moved) MenuPress(io, kRightTrigger, down);
         }
         return false;
     }
@@ -3928,6 +4066,7 @@ bool Visible() {
     return initialized && (loading || background_total || PrefetchActive() || CompileNoteActive() ||
                            menu_open || EohMenu::closing || photo_on || text_entry_active || choice_active || choice_retiring ||
                            toast_active || SpartanToast::Busy() || trophy_view || s.show_fps || NoticeActive() ||
+                           EohMenu::DamageShown() ||
                            (s.actor_watch_supported && s.enemy_health_bar));
 }
 
@@ -3939,8 +4078,9 @@ bool PhotoControls() {
     return photo_on && !menu_open && !trophy_view;
 }
 
+static std::atomic<bool> online{false};
 bool GamePaused() {
-    return SpartanSettings::Get().pause_game && (menu_open || trophy_view) && !loading;
+    return SpartanSettings::Get().pause_game && (menu_open || trophy_view) && !loading && !online;
 }
 
 void WaitWhilePaused() {
@@ -4024,6 +4164,12 @@ void DrawWindows() {
     }
     if (PhotoControls() && photo_help && !loading) {
         EohMenu::DrawPhotoHelp();
+    }
+    if (EohMenu::DamageShown() && !loading && !menu_open && !EohMenu::closing && !photo_on && !trophy_view) {
+        EohMenu::DrawDamage();
+    }
+    if (EohMenu::ButtonsShown() && !loading && !menu_open && !EohMenu::closing && !photo_on && !trophy_view) {
+        EohMenu::DrawButtons();
     }
     if (SpartanSettings::Get().show_fps && !menu_open && !photo_on) {
         FpsCounter();
@@ -4117,6 +4263,14 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
 } // namespace SpartanOverlay
 
 #ifndef SPARTAN_OVERLAY_PREVIEW // the preview links the library's
+extern "C" void spartanportgpu_eoh_damage_shown(int last, int total, int hits, int best, int running) {
+    using namespace SpartanOverlay::EohMenu;
+    damage_running = running, damage_total = total, damage_hits = hits, damage_best = best, damage_last = last;
+}
+extern "C" void spartanportgpu_eoh_buttons_shown(const void* rows, int count, int held) {
+    SpartanOverlay::EohMenu::SetButtons(static_cast<const EohHeld*>(rows), count, held != 0);
+}
+
 // Called by the runtime (src/runtime_services.c) when the game unlocks a trophy. id: the trophy's
 // (-1: a plain notice), title: its name, detail: its description (may be empty), png: the trophy's
 // icon (the PNG bytes from trophy00.trp) or null for the drawn medal. The theme chosen in the menu
@@ -4178,6 +4332,10 @@ extern "C" void spartanportgpu_notice(const char* heading, const char* title, co
 extern "C" void spartanportgpu_notice_for(const char* heading, const char* title, const char* detail, int seconds) {
     SpartanOverlay::PushPlain(heading ? heading : "", title ? title : "", detail ? detail : "",
                               float(std::clamp(seconds, 1, 600)));
+}
+
+extern "C" void spartanportgpu_online(int on) {
+    SpartanOverlay::online = on != 0;
 }
 
 extern "C" void spartanportgpu_notice_clear(void) {

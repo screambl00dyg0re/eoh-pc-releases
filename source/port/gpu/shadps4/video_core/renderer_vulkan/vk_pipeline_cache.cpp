@@ -56,6 +56,7 @@ struct AsyncShaderCompilation {
     std::optional<Shader::IR::Program> ir;
     Shader::StageSpecialization spec;
     Shader::Gcn::FetchShaderSnapshot fetch;
+    Shader::ReplayInputs replay;
     Shader::Backend::Bindings binding;
     vk::Device device;
     vk::ShaderModule module{};
@@ -505,6 +506,8 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
                                                    build->runtime, profile));
         build->spec = Shader::StageSpecialization(build->info, build->runtime, profile, binding);
         build->fetch.Capture(build->info);
+        build->replay = Shader::CaptureReplayInputs(build->info, build->user_data, build->code,
+                                                    build->fetch);
         return true;
     })) {
         return false;
@@ -607,7 +610,7 @@ void PipelineCache::PublishShaders(bool wait) {
             }
             build->spec.info = &program->info;
             RegisterShaderMeta(program->info, build->spec.fetch_shader_data, build->spec,
-                               perm_hash, build->permutation);
+                               perm_hash, build->permutation, build->replay);
             program->InsertPermut(build->module, std::move(build->spec), build->permutation);
             disk_stats.compiled += DiskShadersActive();
             build->module = nullptr;
@@ -701,6 +704,23 @@ bool PipelineCache::PrepareGraphicsPipeline(PipelineSelection& worker_sel) {
     return RefreshGraphicsKey(worker_sel) && !worker_sel.worker->failed;
 }
 
+void NoteStaleVertexInputs() {
+    static std::atomic<u64> stale{0};
+    static std::atomic<s64> last_report{0};
+    const u64 count = stale.fetch_add(1, std::memory_order_relaxed) + 1;
+    const s64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    s64 last = last_report.load(std::memory_order_relaxed);
+    if ((last != 0 && now - last < 5000) ||
+        !last_report.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+        return;
+    }
+    std::printf("Vertex inputs: %llu prepared draws in all had stale V#s and read them "
+                "again\n",
+                static_cast<unsigned long long>(count));
+}
+
 const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& prepared) {
     if (prepared.state.load(std::memory_order_acquire) != PreparedDraw::Ready ||
         prepared.reg_checksum != liverpool->gfx_reg_checksum) {
@@ -732,8 +752,22 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
     }
     const auto it = graphics_pipelines.find(prepared.key);
     // spartanport: prepared draws must skip refused pipelines on every lookup.
-    return it != graphics_pipelines.end() && it->second && it->second->IsValid() ? it->second.get()
-                                                                                 : nullptr;
+    if (it == graphics_pipelines.end() || !it->second || !it->second->IsValid()) {
+        return nullptr;
+    }
+    const GraphicsPipeline* pipeline = it->second.get();
+    // spartanport: the V# table is guest memory behind a user-data pointer, so the checks above
+    // do not cover it. A worker that read the V#s before the game rewrote the table chose the
+    // vertex shader's specialization (number class, component selection) from stale V#s: such
+    // a draw takes the regular path, as without a worker. ResolveVertexBuffers checks the V#s
+    // once more when the draw is recorded, after the writes queued before it.
+    const auto& fetch = pipeline->GetFetchShader();
+    if (prepared.vertex.valid && fetch && fetch->attributes.size() == prepared.vertex.count &&
+        !fetch->SharpsUnchanged(pipeline->GetStage(SwStage::Vertex), prepared.vertex.buffers)) {
+        NoteStaleVertexInputs();
+        return nullptr;
+    }
+    return pipeline;
 }
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
@@ -1399,7 +1433,11 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         auto spec = Shader::StageSpecialization(new_program->info, runtime_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
 
-        RegisterShaderMeta(new_program->info, spec.fetch_shader_data, spec, perm_hash, 0);
+        Shader::Gcn::FetchShaderSnapshot fetch;
+        fetch.Capture(new_program->info);
+        RegisterShaderMeta(new_program->info, spec.fetch_shader_data, spec, perm_hash, 0,
+                           Shader::CaptureReplayInputs(new_program->info, params.user_data,
+                                                       params.code, fetch));
         new_program->AddPermut(module, std::move(spec));
         new_program->info_template = std::make_unique<Shader::Info>(new_program->info);
         Program* program = new_program.get();
@@ -1457,7 +1495,12 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
         ++compiles_started;
 
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
+        // spartanport: new_info saw this translation; info keeps the buffers of later draws.
+        Shader::Gcn::FetchShaderSnapshot fetch;
+        fetch.Capture(new_info);
+        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx,
+                           Shader::CaptureReplayInputs(new_info, params.user_data, params.code,
+                                                       fetch));
         disk_stats.compiled += DiskShadersActive();
         std::unique_lock lk{programs_mutex};
         program->InsertPermut(module, std::move(spec), perm_idx);

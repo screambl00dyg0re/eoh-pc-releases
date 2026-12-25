@@ -266,6 +266,7 @@ void runtime_eventflag_compare(int save) {
     pthread_mutex_unlock(&lock);
 }
 int (*runtime_flag_wait_hook)(uint64_t id);
+void (*runtime_flag_woken_hook)(void);
 static int32_t noted_wait(uint64_t id,uint64_t bits,uint32_t mode,uint64_t *result,uint32_t *timeout) {
     const uint64_t wait_start=runtime_wait_begin();
     runtime_wait_note("event flag",(uintptr_t)id);
@@ -276,7 +277,9 @@ static int32_t noted_wait(uint64_t id,uint64_t bits,uint32_t mode,uint64_t *resu
 int32_t runtime_eventflag_wait(uint64_t id,uint64_t bits,uint32_t mode) { return noted_wait(id,bits,mode,NULL,NULL); }
 static ABI int32_t flag_wait(uint64_t id,uint64_t bits,uint32_t mode,uint64_t *result,uint32_t *timeout) {
     if (runtime_flag_wait_hook && runtime_flag_wait_hook(id)) return 0;
-    return noted_wait(id,bits,mode,result,timeout);
+    const int32_t r=noted_wait(id,bits,mode,result,timeout);
+    if (runtime_flag_woken_hook) runtime_flag_woken_hook();
+    return r;
 }
 
 static const RuntimeExport exports[]={

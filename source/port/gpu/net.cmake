@@ -63,7 +63,7 @@ endif()
 # shadNet client (TCP 31313 protocol, protobuf messages), plus account creation.
 add_library(spartanportnet_shadnet STATIC shadps4/shadnet/client.cpp shadps4/shadnet/server_probe.cpp
     "${SHADNET_PROTO_OUT}/shadnet.pb.cc" netshim/spartanport_shadnet_account.cpp
-    netshim/spartanport_net_version.cpp)
+    netshim/spartanport_net_version.cpp netshim/spartanport_channel.cpp)
 target_include_directories(spartanportnet_shadnet PUBLIC shim shadps4 netshim "${SHADNET_PROTO_OUT}")
 target_compile_definitions(spartanportnet_shadnet PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 # The release name (EOH_VERSION, e.g. online-test-6 or 1.0) goes in the version report the server sees.
@@ -75,7 +75,7 @@ endif()
 target_compile_definitions(spartanportnet_shadnet PRIVATE SPARTAN_NET_VERSION="${SPARTAN_NET_RELEASE}"
     SPARTAN_NET_SCM_DESC="online-dev")
 target_compile_options(spartanportnet_shadnet PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
-target_link_libraries(spartanportnet_shadnet PUBLIC fmt::fmt protobuf::libprotobuf ws2_32)
+target_link_libraries(spartanportnet_shadnet PUBLIC fmt::fmt protobuf::libprotobuf OpenSSL::SSL OpenSSL::Crypto ws2_32)
 
 # Tests only: the shadPS4 common pieces that spartanportgpu provides inside the game.
 add_library(spartanportnet_testsupport STATIC EXCLUDE_FROM_ALL shim/common/logging/log.cpp
@@ -86,7 +86,7 @@ target_compile_definitions(spartanportnet_testsupport PUBLIC NOMINMAX WIN32_LEAN
 target_link_libraries(spartanportnet_testsupport PUBLIC fmt::fmt)
 
 add_executable(shadnet-login-test EXCLUDE_FROM_ALL ../tests/net/test_shadnet_login.cpp)
-target_link_libraries(shadnet-login-test PRIVATE spartanportnet_shadnet spartanportnet_testsupport)
+target_link_libraries(shadnet-login-test PRIVATE spartanportnet_shadnet spartanportnet_testsupport spartan_httplib)
 
 # The PS4 libraries the game calls: libSceNet (sockets), libSceNetCtl, libSceNpManager (sign-in),
 # libSceNpMatching2 (rooms) with signaling, the NP handler that talks to shadNet, and later
@@ -139,6 +139,14 @@ target_include_directories(spartanportnet_testsupport PUBLIC netshim)
 # server without the game: tests/net/test_np_room.cpp.
 add_executable(np-room-test EXCLUDE_FROM_ALL ../tests/net/test_np_room.cpp)
 target_link_libraries(np-room-test PRIVATE spartanportnet spartanportnet_testsupport)
+# spartanport: connection messages from strangers, and a server that stops answering while signing in.
+add_executable(stranger-test EXCLUDE_FROM_ALL ../tests/net/test_stranger.cpp)
+target_link_libraries(stranger-test PRIVATE spartanportnet spartanportnet_testsupport)
+add_executable(signin-limits-test EXCLUDE_FROM_ALL ../tests/net/test_signin_limits.cpp)
+target_link_libraries(signin-limits-test PRIVATE spartanportnet_shadnet spartanportnet_testsupport)
+# spartanport: the encrypted connection to the server: only with its key, and never plain instead.
+add_executable(channel-test EXCLUDE_FROM_ALL ../tests/net/test_channel.cpp)
+target_link_libraries(channel-test PRIVATE spartanportnet_shadnet spartanportnet_testsupport spartan_httplib)
 
 # The game program: online mode is compiled in (SPARTAN_ONLINE_BUILD) and switched on at run time
 # with SPARTAN_ONLINE=1 (probe.c, runtime.c). Off, the network imports keep their offline answers.

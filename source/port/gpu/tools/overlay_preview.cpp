@@ -16,6 +16,8 @@
 // N pictures OUT_000.bmp, OUT_001.bmp... (the Original theme runs on the real clock, the others on a
 // fixed one). SPARTAN_PREVIEW_LANG: the language ("pt", "ru"...); the trophy texts in it come from
 // SPARTAN_USER_DIR/trophy_texts/<language>.txt when there is one, as in the game.
+// SPARTAN_PREVIEW_VULKAN=1: drawn by ImGui's Vulkan backend on the PC's graphics card, as in the game, with the
+// game's number of places for pictures (SPARTAN_PREVIEW_SLOTS: another).
 #define SPARTAN_OVERLAY_PREVIEW 1
 #define SpartanOverlay SpartanOverlayPreview
 #include "../shim/spartanport_overlay.cpp"
@@ -25,6 +27,7 @@
 #include <sstream>
 #include <thread>
 #include "imgui_impl_sdlrenderer3.h"
+#include "overlay_preview_vulkan.h"
 
 using namespace SpartanOverlayPreview;
 
@@ -287,6 +290,46 @@ void DemoHealth(double ms, bool frames) {
     health_clock_ms = ms;
 }
 
+// "mouse-buttons": presses for the list of mouse buttons (Controls > Mouse buttons), checked; no picture.
+int CheckMouseButtons() {
+    int bad = 0;
+    const auto check = [&](bool ok, const char* what) { if (!ok) ++bad, std::printf("FAIL mouse buttons: %s\n", what); };
+    const auto slot = [](int i) { return MouseButtons::Parse(SpartanSettings::MouseButtonsText())[size_t(i)]; };
+    const auto key = [](const char* button) { return BoundSource(ReadBindings(SpartanSettings::GetButtonMaps().keys, true), button); };
+    const auto press = [](int i, SDL_Scancode code, int mouse) {
+        bind_wait = {kMouseSlot, false, ImGui::GetTime() + 6.0, i};
+        SDL_Event event{};
+        if (mouse) event.type = SDL_EVENT_MOUSE_BUTTON_DOWN, event.button.button = Uint8(mouse);
+        else event.type = SDL_EVENT_KEY_DOWN, event.key.scancode = code, event.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
+        BindEvent(event);
+    };
+    SpartanSettings::Get().key_layout = KEY_LAYOUT_MOUSE;
+    SpartanSettings::SetButtonMaps({});
+    menu_open = true;
+    check(slot(0) == MouseButtons::Slot{"Mouse Back", "ex_1"} && slot(9).action == "lock_on" && slot(11) == MouseButtons::Slot{}, "the usual list");
+    press(11, SDL_SCANCODE_UNKNOWN, SDL_BUTTON_LEFT);
+    check(slot(11).source.empty() && bind_wait.button.empty(), "a left click cancels");
+    press(0, SDL_SCANCODE_UNKNOWN, SDL_BUTTON_X2);
+    check(slot(0).source == "Mouse Forward" && slot(1).source == "Mouse Back", "a button of the list swaps");
+    press(11, SDL_SCANCODE_1, 0);
+    check(slot(11).source == "1" && key("skill_1") == "1", "without an action it takes nothing");
+    SetMouseSlot(11, {}, "dual_heat");
+    check(key("skill_1").empty() && key("dual_heat") == "T", "with an action it takes the key");
+    SetMouseSlot(11, {}, "");
+    check(key("skill_1") == "1", "and gives it back");
+    SetMouseSlot(11, {}, "l1");
+    Bind("skill_1", "1", true);
+    check(key("skill_1") == "1" && slot(11) == MouseButtons::Slot{"", "l1"}, "a main key leaves the list");
+    Bind("cross", "F", true);
+    check(key("cross") == "F" && key("circle") == "Space", "main keys swap as before");
+    SetMouseSlot(11, "Mouse Middle", "l1");
+    check(key("cross") == "F" && key("circle") == "Space" && key("r3").empty(), "the player's own keys stay");
+    StoreMouseSlots(MouseButtons::Parse(SpartanSettings::MouseButtonsDefault()));
+    check(SpartanSettings::GetButtonMaps().mouse.empty() && key("r3") == "Mouse Middle", "reset");
+    if (!bad) std::puts("PASS: mouse buttons");
+    return bad ? 1 : 0;
+}
+
 // Through the C library: SDL's own file writing failed on one PC (2026-12-22) where this works.
 bool SaveBmp(SDL_Surface* surface, const char* path) {
     SDL_IOStream* memory = SDL_IOFromDynamicMem();
@@ -323,7 +366,14 @@ int main(int argc, char** argv) {
     io.IniFilename = nullptr;
     // The software renderer draws ImGui's textured thin lines with gaps; plain geometry instead.
     ImGui::GetStyle().AntiAliasedLinesUseTex = false;
-    ImGui_ImplSDLRenderer3_Init(renderer);
+    VulkanTarget vulkan;
+    const bool on_card = Env("SPARTAN_PREVIEW_VULKAN", 0) != 0;
+    if (!on_card) {
+        ImGui_ImplSDLRenderer3_Init(renderer);
+    } else if (!vulkan.Open(uint32_t(width), uint32_t(height)) || !vulkan.StartImGui(uint32_t(Env("SPARTAN_PREVIEW_SLOTS", int(kPictureSlots))))) {
+        std::puts("Overlay preview: no Vulkan 1.3 graphics card here");
+        return 3;
+    }
     LoadDemoTrophies();
     StartNotifications();
     initialized = true;
@@ -367,17 +417,36 @@ int main(int argc, char** argv) {
         if (const char* mods = std::getenv("SPARTAN_PREVIEW_MODS"))
             spartanportgpu_eoh_mods_report(mods, "1-xbox-buttons.cpk\n");
     }
+    if (scene == "mouse-buttons") return CheckMouseButtons();
     if (scene == "menu") {
         SetOpen(true);
         io.MouseDrawCursor = false; // no pointer in the pictures
+        if (const char* list = std::getenv("SPARTAN_PREVIEW_MOUSE")) SpartanSettings::SetButtonMaps({"", std::getenv("SPARTAN_PREVIEW_KEYS") ? std::getenv("SPARTAN_PREVIEW_KEYS") : "", list});
         requested_tab = std::clamp(Env("SPARTAN_PREVIEW_TAB", 0), 0, 4);
         photo_possible = Env("SPARTAN_PREVIEW_PHOTO", SPARTAN_PHOTO_READY);
-        if (IsEoh()) { // its own menu: SPARTAN_PREVIEW_PAGE 0-9, SPARTAN_PREVIEW_ROW, SPARTAN_PREVIEW_PAD=0 for a keyboard
+        if (IsEoh()) { // its own menu: SPARTAN_PREVIEW_PAGE (EohMenu::Page), SPARTAN_PREVIEW_ROW, SPARTAN_PREVIEW_PAD=0 for a keyboard
             EohMenu::Go(std::clamp(Env("SPARTAN_PREVIEW_PAGE", 0), 0, int(EohMenu::PageCount) - 1), Env("SPARTAN_PREVIEW_ROW", 0));
             if (!Env("SPARTAN_PREVIEW_MOTION", 0)) EohMenu::Settle();
             last_input_pad = Env("SPARTAN_PREVIEW_PAD", 1) != 0;
             pad_family = Env("SPARTAN_PREVIEW_XBOX", 0);
         }
+    } else if (scene == "damage") { // Eyes of Heaven's damage display (SPARTAN_PREVIEW_DAMAGE: the numbers' size)
+        SpartanSettings::Get().eoh_damage_display = true;
+        const int most = Env("SPARTAN_PREVIEW_DAMAGE", 2150);
+        EohMenu::damage_last = most / 5, EohMenu::damage_total = most, EohMenu::damage_hits = most / 300;
+        EohMenu::damage_best = most * 9 / 5, EohMenu::damage_running = Env("SPARTAN_PREVIEW_RUNNING", 1);
+    } else if (scene == "buttons") { // its button display: SPARTAN_PREVIEW_PAD=0 for keys, SPARTAN_PREVIEW_LONG for long rows
+        SpartanSettings::Get().eoh_button_display = true;
+        pad_family = Env("SPARTAN_PREVIEW_XBOX", 0);
+        const bool wide = Env("SPARTAN_PREVIEW_LONG", 0) != 0;
+        static constexpr EohHeld pads[] = {{0x8400, 3, 0, {}}, {0x8000, 0, 0, {}}, {0x8000, 1, 0, {}}, {0x1000, 0, 0, {}}, {0x4, 0, 0, {}}, {0x2000, 6, 0, {}}, {0x4000, 0, 0, {}}, {0x10, 0, 0, {}}};
+        static constexpr EohHeld more[] = {{0x700, 2, 0, {}}, {0x100000, 0, 0, {}}, {0x10, 0, 0, {}}, {0xc00, 4, 0, {}}, {0x4000, 0, 0, {}}, {0x20, 8, 0, {}}};
+        static constexpr EohHeld keys[] = {{0, 1, 2, {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_1}}, {0, 0, 1, {0x10000}}, {0, 0, 1, {0x10001}}, {0, 3, 1, {SDL_SCANCODE_Q}}, {0, 0, 1, {SDL_SCANCODE_UP}}, {0, 0, 1, {0x10003}}, {0, 0, 1, {0x10005}}};
+        static constexpr EohHeld odd[] = {{0, 5, 1, {0x10002}}, {0, 0, 1, {0x10004}}, {0, 0, 1, {0x10006}}, {0, 0, 1, {SDL_SCANCODE_BACKSPACE}}, {0, 7, 2, {SDL_SCANCODE_SPACE, SDL_SCANCODE_KP_5}}};
+        const bool pad = Env("SPARTAN_PREVIEW_PAD", 1) != 0;
+        const std::span<const EohHeld> rows = pad ? (wide ? std::span<const EohHeld>(more) : pads) : wide ? std::span<const EohHeld>(odd) : keys;
+        EohMenu::SetButtons(rows.data(), std::min(int(rows.size()), Env("SPARTAN_PREVIEW_COUNT", 8)), Env("SPARTAN_PREVIEW_HELD", 1) != 0);
+        if (Env("SPARTAN_PREVIEW_DAMAGE", 0)) EohMenu::damage_last = 600, SpartanSettings::Get().eoh_damage_display = true;
     } else if (scene == "photo") { // Eyes of Heaven's Photo Mode: its buttons along the bottom
         photo_possible = SPARTAN_PHOTO_READY;
         SetPhoto(true);
@@ -433,6 +502,8 @@ int main(int argc, char** argv) {
     } else if (scene == "health") {
         SpartanSettings::Get().enemy_health_bar = true;
     }
+    // SPARTAN_PREVIEW_PADMAP: the player's own controller buttons, as in spartanport.ini ("cross=b,circle=a").
+    if (const char* map = std::getenv("SPARTAN_PREVIEW_PADMAP")) SpartanSettings::SetButtonMaps({map, ""});
     // One grade, or several in a row ("1234": bronze, silver, gold, platinum).
     const char* grades = std::getenv("SPARTAN_PREVIEW_TOAST");
     const std::string toasts = grades ? grades : "";
@@ -470,10 +541,16 @@ int main(int argc, char** argv) {
         if (scene == "health") DemoHealth(ms, frames > 1);
         io.DisplaySize = ImVec2(float(width), float(height));
         io.DeltaTime = frames > 1 ? float(step_ms) / 1000.0f : 1.0f / 60.0f; // ImGui's clock (the platinum's light)
-        ImGui_ImplSDLRenderer3_NewFrame();
+        if (on_card) ImGui_ImplVulkan_NewFrame();
+        else ImGui_ImplSDLRenderer3_NewFrame();
         ImGui::NewFrame();
         DrawWindows();
         ImGui::Render();
+        if (on_card) {
+            vulkan.Draw(ImGui::GetDrawData());
+            if (paint) vulkan.CopyTo(surface);
+            return;
+        }
         if (!paint) {
             for (ImTextureData* texture : ImGui::GetPlatformIO().Textures)
                 if (texture->Status != ImTextureStatus_OK) ImGui_ImplSDLRenderer3_UpdateTexture(texture);
@@ -491,6 +568,24 @@ int main(int argc, char** argv) {
         if (wheel && warm >= 2) {
             io.AddMousePosEvent(float(width) * 0.5f, float(height) * 0.5f);
             io.AddMouseWheelEvent(0.0f, -float(wheel));
+        }
+        draw(0.0);
+    }
+    if (Env("SPARTAN_PREVIEW_HELD", 0)) { // every controller button held, both sticks pushed: what lights up on Controls
+        pad_down.fill(true);
+        l2_down = r2_down = true;
+        EohMenu::right_stick[0] = 1.0f;
+        draw(0.0);
+    }
+    // Or only some: SPARTAN_PREVIEW_HOLD="W,Space,pad:a,mouse:1" (mouse: 1 left, 2 middle, 3 right, 4 back, 5 forward).
+    if (const char* hold = std::getenv("SPARTAN_PREVIEW_HOLD")) {
+        std::istringstream names(hold);
+        for (std::string name; std::getline(names, name, ',');) {
+            if (name == "pad:lefttrigger") l2_down = true;
+            else if (name == "pad:righttrigger") r2_down = true;
+            else if (name.starts_with("pad:")) pad_down[size_t(SDL_GetGamepadButtonFromString(name.c_str() + 4))] = true;
+            else if (name.starts_with("mouse:")) mouse_down[size_t(name[6] - '0')] = true;
+            else key_down[size_t(SDL_GetScancodeFromName(name.c_str()))] = true;
         }
         draw(0.0);
     }
@@ -512,7 +607,14 @@ int main(int argc, char** argv) {
         for (std::string word; words >> word;) {
             float x = 0, y = 0, x1 = 0, y1 = 0;
             SDL_Event event{};
-            if (word.starts_with("pad:")) {
+            if (word == "pad:lefttrigger" || word == "pad:righttrigger") {
+                event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+                event.gaxis.axis = word == "pad:lefttrigger" ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+                event.gaxis.value = 32767;
+                send(event);
+                event.gaxis.value = 0;
+                send(event);
+            } else if (word.starts_with("pad:")) {
                 event.gbutton.button = Uint8(SDL_GetGamepadButtonFromString(word.c_str() + 4));
                 event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
                 send(event);
@@ -570,6 +672,12 @@ int main(int argc, char** argv) {
         const auto stats = SpartanToast::Stats();
         std::printf("Overlay preview: toast busy %d, %u frames drawn, last %u vertices\n", int(SpartanToast::Busy()),
                     stats.frames, stats.vertices);
+    }
+    if (on_card) {
+        std::printf("Overlay preview: %s, %d pictures in use, %d places, %d errors\n", vulkan.card, int(ImGui::GetPlatformIO().Textures.Size),
+                    Env("SPARTAN_PREVIEW_SLOTS", int(kPictureSlots)), VulkanTarget::errors);
+        std::fflush(stdout);
+        std::_Exit(!saved ? 1 : VulkanTarget::errors ? 4 : 0); // the card's driver cleans up after the process
     }
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui::DestroyContext();

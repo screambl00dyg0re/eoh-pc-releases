@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "spartanport_mouse_buttons.h"
 #include "spartanport_settings.h"
 #include "spartanport_orbs.h"
 #include "spartanport_graphics.h"
 #include "spartanport_ui_language.h"
 #include "../spartanportgpu.h"
 #include "../../src/graphics_hook.h"
+#include "../../src/pad_defaults.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -57,9 +59,9 @@ ButtonMaps button_maps;
 std::atomic<unsigned> button_maps_version{1};
 
 void Set(Values& v, const std::string& key, const std::string& value) {
-    if (key == "pad_map" || key == "key_map") {
+    if (key == "pad_map" || key == "key_map" || key == "mouse_buttons") {
         std::scoped_lock lock{button_maps_mutex};
-        (key == "pad_map" ? button_maps.pad : button_maps.keys) = value;
+        (key == "pad_map" ? button_maps.pad : key == "key_map" ? button_maps.keys : button_maps.mouse) = value;
         ++button_maps_version;
         return;
     }
@@ -95,7 +97,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 4 ? i : 0; // Game, Display, Controls, Overlay, Advanced
+        v.menu_tab = i >= 0 && i <= 5 ? i : 0; // Eyes of Heaven has six tabs, the other menu five
         return;
     }
     if (key == "menu_size") {
@@ -229,6 +231,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_prompt_distance = value.empty() ? 48 : std::clamp(i, 16, 200);
     } else if (key == "mouse_lock") {
         v.mouse_lock = value.empty() || i != 0;
+    } else if (key == "key_layout") {
+        for (int layout = 0; layout < KEY_LAYOUT_COUNT; ++layout) {
+            if (value == key_layout_names[layout]) v.key_layout = layout;
+        }
+    } else if (key == "mouse_camera_speed") {
+        v.mouse_camera_speed = value.empty() ? 150 : std::clamp(i, 20, 300);
     } else if (key == "mouse_aim_style") {
         v.mouse_aim_style = std::clamp(i, 0, 1);
     } else if (key == "mouse_aim_sensitivity") {
@@ -274,7 +282,13 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "eoh_full_gauge_other") {
         v.eoh_full_gauge_other = i != 0;
     } else if (key == "eoh_cpu_still") {
-        v.eoh_cpu_still = i != 0;
+        v.eoh_cpu_still = std::clamp(i, 0, 3);
+    } else if (key == "eoh_partner_still") {
+        v.eoh_partner_still = std::clamp(i, 0, 1);
+    } else if (key == "eoh_damage_display") {
+        v.eoh_damage_display = i != 0;
+    } else if (key == "eoh_button_display") {
+        v.eoh_button_display = i != 0;
     } else if (key == "eoh_motion_blur") {
         v.eoh_motion_blur = std::clamp(i, 0, int(EohBlurCount) - 1);
     } else if (key == "eoh_render_size") {
@@ -343,7 +357,8 @@ void Load() {
     v.menu_confirm_swap = 0;
     v.menu_confirm_swap_explicit = false;
     if (FILE* file = std::fopen(Path(), "r")) {
-        char line[1024]; // pad_map / key_map lines can be long
+        char line[2048]; // pad_map / key_map lines can be long
+        bool has_map = false, has_layout = false;
         while (std::fgets(line, sizeof(line), file)) {
             std::string text{line};
             text.erase(text.find_last_not_of(" \t\r\n") + 1);
@@ -351,9 +366,12 @@ void Load() {
             if (text.empty() || text[0] == '#' || eq == std::string::npos) {
                 continue;
             }
+            has_map |= text.starts_with("key_map=");
+            has_layout |= text.starts_with("key_layout=");
             Set(v, text.substr(0, eq), text.substr(eq + 1));
         }
         std::fclose(file);
+        if (has_map && !has_layout) v.key_layout = KEY_LAYOUT_CLASSIC; // saved before there were layouts
         std::printf("Settings: %s\n", Path());
     }
     // Environment overrides (scripts, A/B tests).
@@ -388,7 +406,11 @@ void Load() {
         {"SPARTAN_EOH_HEALTH_OTHER", "eoh_health_other"},
         {"SPARTAN_EOH_ABILITIES_READY", "eoh_abilities_ready"},
         {"SPARTAN_EOH_FULL_GAUGE_OTHER", "eoh_full_gauge_other"}, {"SPARTAN_EOH_CPU_STILL", "eoh_cpu_still"},
+        {"SPARTAN_EOH_DAMAGE_DISPLAY", "eoh_damage_display"}, {"SPARTAN_EOH_BUTTON_DISPLAY", "eoh_button_display"},
+        {"SPARTAN_EOH_PARTNER_STILL", "eoh_partner_still"},
         {"SPARTAN_PAD_MAP", "pad_map"},              {"SPARTAN_KEY_MAP", "key_map"},
+        {"SPARTAN_MOUSE_BUTTONS", "mouse_buttons"},
+        {"SPARTAN_KEY_LAYOUT", "key_layout"},        {"SPARTAN_MOUSE_CAMERA_SPEED", "mouse_camera_speed"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {
@@ -616,6 +638,9 @@ void Save() {
     std::fprintf(file, "eoh_health_other=%d\n", int(v.eoh_health_other.load()));
     std::fprintf(file, "eoh_full_gauge_other=%d\neoh_cpu_still=%d\n", int(v.eoh_full_gauge_other.load()),
                  int(v.eoh_cpu_still.load()));
+    std::fprintf(file, "eoh_partner_still=%d\n", int(v.eoh_partner_still.load()));
+    std::fprintf(file, "eoh_damage_display=%d\n", int(v.eoh_damage_display.load()));
+    std::fprintf(file, "eoh_button_display=%d\n", int(v.eoh_button_display.load()));
     std::fprintf(file, "eoh_abilities_ready=%d\n", int(v.eoh_abilities_ready.load()));
     std::fprintf(file, "eoh_render_size=%s\n",
                  EohRenderSizes[std::clamp(v.eoh_render_size.load(), 0, EohRenderSizeCount - 1)].key);
@@ -656,7 +681,9 @@ void Save() {
                  int(v.hdr.load()));
     std::fprintf(file, "glyph_style=%s\n", GlyphStyles[std::clamp(v.glyph_style.load(), 0, 4)]);
     const ButtonMaps maps = GetButtonMaps();
-    std::fprintf(file, "pad_map=%s\nkey_map=%s\n", maps.pad.c_str(), maps.keys.c_str());
+    std::fprintf(file, "key_layout=%s\nmouse_camera_speed=%d\n",
+                 key_layout_names[std::clamp(v.key_layout.load(), 0, KEY_LAYOUT_COUNT - 1)], v.mouse_camera_speed.load());
+    std::fprintf(file, "pad_map=%s\nkey_map=%s\nmouse_buttons=%s\n", maps.pad.c_str(), maps.keys.c_str(), maps.mouse.c_str());
     std::fclose(file);
 }
 
@@ -669,6 +696,28 @@ void SetButtonMaps(const ButtonMaps& maps) {
     std::scoped_lock lock{button_maps_mutex};
     button_maps = maps;
     ++button_maps_version;
+}
+
+const char* KeyLayoutMap() {
+    return key_layouts[std::clamp(Get().key_layout.load(std::memory_order_relaxed), 0, KEY_LAYOUT_COUNT - 1)];
+}
+
+const char* MouseButtonsDefault() {
+    return mouse_buttons_defaults[std::clamp(Get().key_layout.load(std::memory_order_relaxed), 0, KEY_LAYOUT_COUNT - 1)];
+}
+
+std::string MouseButtonsText() {
+    const ButtonMaps maps = GetButtonMaps();
+    return maps.mouse.empty() ? MouseButtonsDefault() : maps.mouse;
+}
+
+std::string WholeKeyMap() {
+    std::string map = KeyLayoutMap();
+    for (const std::string& more : {GetButtonMaps().keys, MouseButtons::KeyMap(MouseButtons::Parse(MouseButtonsText()))}) {
+        if (!map.empty() && !more.empty()) map += ',';
+        map += more;
+    }
+    return map;
 }
 
 unsigned ButtonMapsVersion() {
@@ -754,7 +803,13 @@ extern "C" unsigned spartanportgpu_button_maps_version(void) {
 extern "C" void spartanportgpu_button_maps(char* pad, size_t pad_size, char* keys, size_t keys_size) {
     const SpartanSettings::ButtonMaps maps = SpartanSettings::GetButtonMaps();
     std::snprintf(pad, pad_size, "%s", maps.pad.c_str());
-    std::snprintf(keys, keys_size, "%s", maps.keys.c_str());
+    std::snprintf(keys, keys_size, "%s", SpartanSettings::WholeKeyMap().c_str());
+}
+
+extern "C" int spartanportgpu_mouse_camera(void) {
+    const auto& v = SpartanSettings::Get();
+    return v.key_layout.load(std::memory_order_relaxed) == KEY_LAYOUT_MOUSE
+               ? v.mouse_camera_speed.load(std::memory_order_relaxed) : 0;
 }
 
 extern "C" int spartanportgpu_eoh_game_language(void) {
@@ -810,6 +865,18 @@ extern "C" const volatile unsigned char* spartanportgpu_eoh_full_gauge_other_fla
 
 extern "C" const volatile unsigned char* spartanportgpu_eoh_cpu_still_flag(void) {
     return reinterpret_cast<const volatile unsigned char*>(&SpartanSettings::Get().eoh_cpu_still);
+}
+
+extern "C" const volatile unsigned char* spartanportgpu_eoh_partner_still_flag(void) {
+    return reinterpret_cast<const volatile unsigned char*>(&SpartanSettings::Get().eoh_partner_still);
+}
+
+extern "C" const volatile unsigned char* spartanportgpu_eoh_damage_display_flag(void) {
+    return reinterpret_cast<const volatile unsigned char*>(&SpartanSettings::Get().eoh_damage_display);
+}
+
+extern "C" const volatile unsigned char* spartanportgpu_eoh_button_display_flag(void) {
+    return reinterpret_cast<const volatile unsigned char*>(&SpartanSettings::Get().eoh_button_display);
 }
 
 extern "C" const volatile unsigned char* spartanportgpu_eoh_abilities_ready_flag(void) {

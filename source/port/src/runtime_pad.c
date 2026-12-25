@@ -45,6 +45,12 @@ enum {
     LOOK_UP=0x00200000, LOOK_DOWN=0x00400000, LOOK_LEFT=0x00800000, LOOK_RIGHT=0x01000000,
     STICK_DIRECTIONS=MOVE_UP|MOVE_DOWN|MOVE_LEFT|MOVE_RIGHT|LOOK_UP|LOOK_DOWN|LOOK_LEFT|LOOK_RIGHT,
 };
+/* Eyes of Heaven's actions (host_actions, apply_actions), in the upper half of a map entry's bits: the first ones press
+ * several buttons at once, the rest are second keys for one. */
+enum { ACT_SKILL_1, ACT_SKILL_2, ACT_SKILL_3, ACT_SKILL_4, ACT_EX_1, ACT_EX_2, ACT_DUAL_HEAT, ACT_FLASH_BURST,
+       ACT_STAGE_OBJECT, ACT_COMBOS, ACT_LOCK_ON=ACT_COMBOS, ACT_NEXT_TARGET, ACT_PREV_TARGET, ACT_MENU_YES,
+       ACT_MENU_BACK };
+#define ACTION(n) (UINT64_C(1)<<(32+(n)))
 typedef struct { uint16_t x, y; uint8_t id, reserve[3]; } PadTouch;
 typedef struct {
     uint32_t buttons;
@@ -143,7 +149,7 @@ static SDL_Gamepad *current_gamepad(void) {
  * L1 held the left one. Keyboard stick directions are mapped too, and the triggers are gamepad
  * sources (lefttrigger, righttrigger); the sticks, the real touchpad click and the overlay shortcuts
  * are unchanged. The settings menu writes the same text (load_button_maps). */
-static const struct { const char *name; uint32_t ps; } ps_names[]={
+static const struct { const char *name; uint64_t ps; } ps_names[]={
     {"cross",BTN_CROSS}, {"circle",BTN_CIRCLE}, {"square",BTN_SQUARE}, {"triangle",BTN_TRIANGLE},
     {"l1",BTN_L1}, {"r1",BTN_R1}, {"l2",BTN_L2}, {"r2",BTN_R2}, {"l3",BTN_L3}, {"r3",BTN_R3},
     {"options",BTN_OPTIONS}, {"touchpad",CLICK_LEFT}, {"touchpad_left",CLICK_LEFT}, {"touchpad_right",CLICK_RIGHT},
@@ -151,9 +157,15 @@ static const struct { const char *name; uint32_t ps; } ps_names[]={
     {"dodge",DODGE}, {"rage",RAGE}, {"grab",GRAB}, {"weapon_next",WEAPON_NEXT}, {"weapon_prev",WEAPON_PREV},
     {"move_up",MOVE_UP}, {"move_down",MOVE_DOWN}, {"move_left",MOVE_LEFT}, {"move_right",MOVE_RIGHT},
     {"look_up",LOOK_UP}, {"look_down",LOOK_DOWN}, {"look_left",LOOK_LEFT}, {"look_right",LOOK_RIGHT},
+    {"skill_1",ACTION(ACT_SKILL_1)}, {"skill_2",ACTION(ACT_SKILL_2)}, {"skill_3",ACTION(ACT_SKILL_3)},
+    {"skill_4",ACTION(ACT_SKILL_4)}, {"ex_1",ACTION(ACT_EX_1)}, {"ex_2",ACTION(ACT_EX_2)},
+    {"dual_heat",ACTION(ACT_DUAL_HEAT)}, {"flash_burst",ACTION(ACT_FLASH_BURST)},
+    {"stage_object",ACTION(ACT_STAGE_OBJECT)}, {"lock_on",ACTION(ACT_LOCK_ON)},
+    {"next_target",ACTION(ACT_NEXT_TARGET)}, {"prev_target",ACTION(ACT_PREV_TARGET)},
+    {"menu_yes",ACTION(ACT_MENU_YES)}, {"menu_back",ACTION(ACT_MENU_BACK)},
 };
-typedef struct { int source; uint32_t ps; } ButtonSource;
-typedef struct { ButtonSource entries[48]; size_t count; } ButtonMap;
+typedef struct { int source; uint64_t ps; } ButtonSource;
+typedef struct { ButtonSource entries[64]; size_t count; } ButtonMap;
 /* The triggers as gamepad-map sources (lefttrigger, righttrigger): pressed past TRIGGER_PRESS; the
  * one left on L2/R2 keeps its analog value. */
 enum { PAD_LEFT_TRIGGER=SDL_GAMEPAD_BUTTON_COUNT, PAD_RIGHT_TRIGGER, TRIGGER_PRESS=30 };
@@ -210,17 +222,27 @@ static SDL_AtomicInt wheel_ticks[2]; /* notches not yet played: 0 up, 1 down */
 static struct { int phase; uint64_t until; } wheel_pulse[2]; /* phase 0 idle, 1 pressed, 2 gap */
 static SDL_AtomicInt mouse_motion[2]; /* x, y moved since the last read, in 1/16 px (stick prompts) */
 static SDL_AtomicInt photo_motion[2], photo_wheel; /* the same and the wheel's notches, for Photo Mode's camera */
+/* The mouse counts only while its window has the keyboard: crossing the game on the way to another window is not play. */
+static bool window_has_focus(SDL_WindowID id) {
+    SDL_Window *window=SDL_GetWindowFromID(id);
+    return !window || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
+}
 /* Runs on the window thread for every queued event (SDL_AddEventWatch). */
 static bool SDLCALL mouse_watch(void *userdata, SDL_Event *event) {
     (void)userdata;
+    if (event->type==SDL_EVENT_WINDOW_FOCUS_LOST) {
+        for (int i=0;i<2;++i) { SDL_SetAtomicInt(&mouse_motion[i],0); SDL_SetAtomicInt(&photo_motion[i],0); }
+        return true;
+    }
     if (event->type==SDL_EVENT_MOUSE_MOTION) {
+        if (!window_has_focus(event->motion.windowID)) return true;
         SDL_AddAtomicInt(&mouse_motion[0],(int)(event->motion.xrel*16.0f));
         SDL_AddAtomicInt(&mouse_motion[1],(int)(event->motion.yrel*16.0f));
         SDL_AddAtomicInt(&photo_motion[0],(int)(event->motion.xrel*16.0f));
         SDL_AddAtomicInt(&photo_motion[1],(int)(event->motion.yrel*16.0f));
         return true;
     }
-    if (event->type!=SDL_EVENT_MOUSE_WHEEL) return true;
+    if (event->type!=SDL_EVENT_MOUSE_WHEEL || !window_has_focus(event->wheel.windowID)) return true;
     int steps=event->wheel.integer_y;
     if (event->wheel.direction==SDL_MOUSEWHEEL_FLIPPED) steps=-steps;
     SDL_AddAtomicInt(&photo_wheel,steps);
@@ -274,10 +296,11 @@ static int key_source(const char *name) {
 }
 
 /* Applies a SPARTAN_PAD_MAP/SPARTAN_KEY_MAP value; returns how many entries were used. Bad entries are
- * logged and skipped, so their PS4 button keeps its default. */
+ * logged and skipped, so their PS4 button keeps its default. "+button=name" is a second source beside the
+ * button's own: left out when the source has a job already. */
 static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
     if (!spec || !*spec) return 0;
-    char copy[1024];
+    char copy[2048];
     snprintf(copy,sizeof(copy),"%s",spec);
     int used=0;
     char *entry=copy;
@@ -292,8 +315,10 @@ static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
         }
         *eq=0;
         const char *button=trim(entry), *name=trim(eq+1);
+        const bool more=*button=='+';
+        if (more) ++button;
         entry=next;
-        uint32_t ps=0;
+        uint64_t ps=0;
         for (size_t i=0;i<sizeof(ps_names)/sizeof(*ps_names);++i) if (!SDL_strcasecmp(button,ps_names[i].name)) ps=ps_names[i].ps;
         if (!keyboard && (ps & STICK_DIRECTIONS)) ps=0;
         if (ps && !SDL_strcasecmp(name,"None")) { /* the button gets no source at all */
@@ -309,9 +334,15 @@ static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
             printf("Runtime: pad map: ignored '%s=%s'\n",button,name);
             continue;
         }
-        size_t kept=0;
-        for (size_t i=0;i<map->count;++i) if (map->entries[i].ps!=ps) map->entries[kept++]=map->entries[i];
-        map->count=kept;
+        if (more) {
+            bool taken=false;
+            for (size_t i=0;i<map->count;++i) taken|=map->entries[i].source==source;
+            if (taken) continue;
+        } else {
+            size_t kept=0;
+            for (size_t i=0;i<map->count;++i) if (map->entries[i].ps!=ps) map->entries[kept++]=map->entries[i];
+            map->count=kept;
+        }
         if (map->count<sizeof(map->entries)/sizeof(*map->entries)) map->entries[map->count++]=(ButtonSource){source,ps};
         ++used;
     }
@@ -328,7 +359,7 @@ static void load_button_maps(void) {
     if (!loaded) { loaded=true; pad_defaults=pad_map; key_defaults=key_map; }
     else if (spartanportgpu_button_maps_version()==version) return;
     version=spartanportgpu_button_maps_version();
-    char pad_spec[1024], key_spec[1024];
+    char pad_spec[2048], key_spec[2048];
     spartanportgpu_button_maps(pad_spec,sizeof(pad_spec),key_spec,sizeof(key_spec));
     pad_map=pad_defaults; key_map=key_defaults;
     const int pad=apply_button_map(&pad_map,pad_spec,false);
@@ -578,11 +609,38 @@ static void r1_fps_cap(const PadData *d, uintptr_t kratos) {
     was_down=down;
 }
 
+static uint32_t host_actions; /* the actions held in this read, bit ACT_... */
+static uint32_t pad_buttons;  /* the buttons the controller itself holds in this read */
+static uint32_t keys_only;    /* those only the keyboard and mouse hold */
+static EohHeld held_now, held_last; /* for the button display: this read's (its keys, so far), and the last whole one */
+/* The keys and mouse buttons held for something other than walking, looking, the pause and the menus' own keys. */
+static void note_held_key(int source, uint64_t ps) {
+    const uint64_t not_shown=STICK_DIRECTIONS|BTN_OPTIONS|ACTION(ACT_MENU_YES)|ACTION(ACT_MENU_BACK);
+    if (!(ps & ~not_shown) || held_now.keys==EOH_HELD_KEYS || eoh_held_key(&held_now,source)) return;
+    held_now.key[held_now.keys++]=source;
+}
+/* The whole read, as the game gets it. With a key down the keys say what was pressed, not the buttons they stand for. */
+static void note_held(const PadData *d) {
+    const uint32_t shown=BTN_CROSS|BTN_CIRCLE|BTN_SQUARE|BTN_TRIANGLE|BTN_L1|BTN_R1|BTN_L2|BTN_R2|BTN_L3|BTN_R3|
+                         BTN_UP|BTN_DOWN|BTN_LEFT|BTN_RIGHT|BTN_TOUCHPAD;
+    held_now.buttons=(held_now.keys ? d->buttons & pad_buttons : d->buttons) & shown;
+    held_now.way=eoh_stick_way(d->left_x,d->left_y);
+    held_last=held_now;
+}
+void runtime_pad_held(EohHeld *held) {
+    pthread_mutex_lock(&lock);
+    *held=held_last;
+    pthread_mutex_unlock(&lock);
+}
 static void sample_keyboard(PadData *d, const bool *keys, SDL_MouseButtonFlags mouse, const bool wheel[2]) {
-    uint32_t pressed=0;
+    uint64_t pressed=0;
     for (size_t i=0;i<key_map.count;++i)
-        if (source_down(key_map.entries[i].source,keys,mouse,wheel)) pressed|=key_map.entries[i].ps;
-    d->buttons|=pressed & ~STICK_DIRECTIONS;
+        if (source_down(key_map.entries[i].source,keys,mouse,wheel)) {
+            pressed|=key_map.entries[i].ps;
+            note_held_key(key_map.entries[i].source,key_map.entries[i].ps);
+        }
+    d->buttons|=(uint32_t)pressed & ~STICK_DIRECTIONS;
+    host_actions|=(uint32_t)(pressed>>32);
     if (d->buttons & BTN_L2) d->l2=255;
     if (d->buttons & BTN_R2) d->r2=255;
     if (!qte_play(keys,d->timestamp)) {
@@ -599,6 +657,8 @@ static void sample_host(PadData *d) {
     d->orientation[3]=1.0f;
     d->connected=1; d->connected_count=connected_count ? connected_count : 1;
     d->timestamp=now_us();
+    host_actions=pad_buttons=0;
+    memset(&held_now,0,sizeof held_now);
     SDL_Gamepad *g=current_gamepad();
     watch_wheel();
     if (spartanportgpu_overlay_captures_input()) { drop_wheel(); return; } /* settings menu open: neutral input */
@@ -607,20 +667,22 @@ static void sample_host(PadData *d) {
     if (g) {
         const uint8_t triggers[2]={trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)),
                                    trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER))};
-        uint32_t mapped=0; /* by buttons: L2/R2 fully pressed */
+        uint64_t mapped=0; /* by buttons: L2/R2 fully pressed */
         for (size_t i=0;i<pad_map.count;++i) {
             const int source=pad_map.entries[i].source;
-            const uint32_t ps=pad_map.entries[i].ps;
+            const uint64_t ps=pad_map.entries[i].ps;
             if (source>=PAD_LEFT_TRIGGER) {
                 const uint8_t value=triggers[source-PAD_LEFT_TRIGGER];
-                if (value>TRIGGER_PRESS) d->buttons|=ps;
+                if (value>TRIGGER_PRESS) { d->buttons|=(uint32_t)ps; host_actions|=(uint32_t)(ps>>32); }
                 if (ps==BTN_L2 && value>d->l2) d->l2=value;
                 if (ps==BTN_R2 && value>d->r2) d->r2=value;
             } else if (SDL_GetGamepadButton(g,(SDL_GamepadButton)source)) {
                 mapped|=ps;
             }
         }
-        d->buttons|=mapped;
+        d->buttons|=(uint32_t)mapped;
+        host_actions|=(uint32_t)(mapped>>32);
+        pad_buttons=d->buttons;
         d->left_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX)); d->left_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY));
         d->right_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX)); d->right_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY));
         if (mapped & BTN_L2) d->l2=255;
@@ -652,13 +714,17 @@ static void sample_host(PadData *d) {
  * releases everything. */
 static struct { uint32_t buttons; int stick[4]; } injected={0,{-1,-1,-1,-1}};
 /* The in-game autopilot (src/probe.c, SPARTAN_AUTOPILOT) holds these each game frame, as if pressed. */
-static struct { uint32_t buttons; int stick[4]; } autopilot={0,{-1,-1,-1,-1}};
-uint32_t runtime_pad_button(const char *name) {
+static struct { uint32_t buttons, actions; int stick[4]; } autopilot={0,0,{-1,-1,-1,-1}};
+uint64_t runtime_pad_button(const char *name) {
     for (size_t i=0;i<sizeof(ps_names)/sizeof(*ps_names);++i) if (!strcmp(name,ps_names[i].name)) return ps_names[i].ps;
     return 0;
 }
-void runtime_pad_autopilot(uint32_t buttons, const int stick[4]) {
-    __atomic_store_n(&autopilot.buttons,buttons,__ATOMIC_RELAXED);
+void runtime_pad_mouse(int x, int y) {
+    SDL_AddAtomicInt(&mouse_motion[0],x*16); SDL_AddAtomicInt(&mouse_motion[1],y*16);
+}
+void runtime_pad_autopilot(uint64_t buttons, const int stick[4]) {
+    __atomic_store_n(&autopilot.buttons,(uint32_t)buttons,__ATOMIC_RELAXED);
+    __atomic_store_n(&autopilot.actions,(uint32_t)(buttons>>32),__ATOMIC_RELAXED);
     for (int i=0;i<4;++i) __atomic_store_n(&autopilot.stick[i],stick ? stick[i] : -1,__ATOMIC_RELAXED);
 }
 /* Photo Mode's camera (src/eoh_photo.h). The game's pad is neutral meanwhile (sample), so this reads the devices itself.
@@ -831,8 +897,61 @@ static void replay_sample(PadData *d) {
 enum { AIM_HOLD_US=40000, AIM_STEP_MIN_US=1000, AIM_STEP_MAX_US=50000, AIM_RADIUS_PX=200 };
 static const float AIM_FULL_PX_PER_MS=1.2f;
 static struct { uint64_t last, moved; int x, y; bool held; float offset_x, offset_y; } aim;
+
+/* Eyes of Heaven's mouse camera (the "mouse" key layout). It goes through the right stick and never turns the camera
+ * itself: online the camera decides which way a fighter walks, so both PCs must work it out from the same stick.
+ * The game's free camera turns by tilt x a fixed number of degrees on each update (FUN_007e0910), so the mouse's
+ * distance becomes degrees owed, and each read pays them with the tilt that turns exactly that far. What full tilt
+ * cannot turn in one update is kept for the next few (CAMERA_KEEP_... degrees at most, four updates at the game's own
+ * 5 and 3 degrees, so the camera never runs on by itself and a flick turns as far where 60 FPS halves the updates).
+ * The game ignores an axis tilted less than 0.3: smaller amounts wait until they add up. src/probe.c reports each
+ * update of the player's own free camera; without a recent one (locked on, cutscenes, menus) the mouse does
+ * nothing, because there the same stick picks the next target. */
+enum { CAMERA_FREE_US=80000, CAMERA_LOCK_US=120000, CAMERA_KEEP_SIDE=20, CAMERA_KEEP_UP=12, CAMERA_STICK_USED=38 };
+static const float CAMERA_DEG_PER_PX=0.06f, CAMERA_MIN_TILT=0.32f;
+static uint64_t camera_seen; /* when the free camera last ran, 0 never */
+static float camera_side=5.0f, camera_up=3.0f; /* degrees per update at full tilt */
+static struct { float x, y; bool lock_held; uint64_t wait; } camera_owed;
+void runtime_pad_camera(float side, float up) {
+    if (!(side>0) || !(up>0)) return;
+    __atomic_store(&camera_side,&side,__ATOMIC_RELAXED); __atomic_store(&camera_up,&up,__ATOMIC_RELAXED);
+    __atomic_store_n(&camera_seen,now_us(),__ATOMIC_RELEASE);
+}
+static bool camera_free(uint64_t now) {
+    const uint64_t seen=__atomic_load_n(&camera_seen,__ATOMIC_ACQUIRE);
+    return seen && (int64_t)(now-seen)<CAMERA_FREE_US;
+}
+static float owed_after(float owed, float more, float most) {
+    const float sum=owed+more;
+    return sum>most ? most : sum<-most ? -most : sum;
+}
+static float tilt_that_counts(float tilt) { return fabsf(tilt)<CAMERA_MIN_TILT ? 0 : tilt; }
+static void apply_mouse_camera(PadData *d, float dx, float dy, int speed) {
+    static int log=-1;
+    if (log<0) { const char *e=getenv("SPARTAN_EOH_CAM_LOG"); log=e && !strcmp(e,"1"); }
+    if (log && (dx!=0 || dy!=0)) printf("MouseCam: moved %.1f %.1f free %d stick %d %d wait %d\n",dx,dy,camera_free(d->timestamp),
+                                        d->right_x,d->right_y,d->timestamp<camera_owed.wait);
+    const bool lock_now=(d->buttons & BTN_R3)!=0;
+    if (lock_now && !camera_owed.lock_held) camera_owed.wait=d->timestamp+CAMERA_LOCK_US;
+    camera_owed.lock_held=lock_now;
+    if (!camera_free(d->timestamp) || d->timestamp<camera_owed.wait || abs(d->right_x-128)>CAMERA_STICK_USED ||
+        abs(d->right_y-128)>CAMERA_STICK_USED) { camera_owed.x=camera_owed.y=0; return; }
+    float side, up;
+    __atomic_load(&camera_side,&side,__ATOMIC_RELAXED); __atomic_load(&camera_up,&up,__ATOMIC_RELAXED);
+    const float degrees=CAMERA_DEG_PER_PX*(float)speed/100.0f;
+    camera_owed.x=owed_after(camera_owed.x,dx*degrees,CAMERA_KEEP_SIDE);
+    camera_owed.y=owed_after(camera_owed.y,dy*degrees,CAMERA_KEEP_UP);
+    float x=tilt_that_counts(camera_owed.x/side), y=tilt_that_counts(camera_owed.y/up);
+    const float length=sqrtf(x*x+y*y);
+    if (length>1) { x=tilt_that_counts(x/length); y=tilt_that_counts(y/length); }
+    if (x!=0) { d->right_x=(uint8_t)(128+(int)lroundf(x*127)); camera_owed.x-=x*side; }
+    if (y!=0) { d->right_y=(uint8_t)(128+(int)lroundf(y*127)); camera_owed.y-=y*up; }
+}
+
 static void apply_mouse_aim(PadData *d) {
     const float dx=SDL_SetAtomicInt(&mouse_motion[0],0)/16.0f, dy=SDL_SetAtomicInt(&mouse_motion[1],0)/16.0f;
+    const int camera_speed=spartanportgpu_mouse_camera();
+    if (camera_speed>0) { apply_mouse_camera(d,dx,dy,camera_speed); return; }
     uint64_t step=d->timestamp-aim.last;
     aim.last=d->timestamp;
     if (!(d->buttons & BTN_L2)) { aim.moved=0; aim.held=false; return; }
@@ -878,6 +997,62 @@ static void apply_combos(PadData *d) {
     static const struct { uint32_t action, buttons; } combos[]={{RAGE,BTN_L3|BTN_R3},{GRAB,BTN_L1|BTN_CIRCLE}};
     for (size_t i=0;i<sizeof(combos)/sizeof(*combos);++i)
         if (d->buttons & combos[i].action) d->buttons=(d->buttons & ~combos[i].action) | combos[i].buttons;
+}
+
+/* Eyes of Heaven's actions (SPARTAN_KEY_MAP "skill_1=<key>" ...). The game's own command table (0x2027548, five words:
+ * newly pressed, held, released, not held; read by FUN_008ad270) takes skill 2 as "Square newly pressed, L1 held" in
+ * one update, and the plain attack as "Square newly pressed, L1 not held". So both buttons go down in the same read,
+ * and the attack can never come out instead. `fresh`: a new press of one of these fires the command.
+ * - A button that is down already (the attack held while the skill key is pressed) cannot be newly pressed: it goes up
+ *   for ACT_GAP_US first. A quick tap is held for ACT_MIN_US, so the game always sees it.
+ * - While a key holds L1, other buttons pressed on their own would turn into skills too: they wait until it is let go.
+ *   With the real L1 held (the skill board) nothing is changed: that is the controller's way.
+ * - The numbers follow the strip at the left of a fight, from the top: Triangle, Square, Circle, Cross, then L2, R2.
+ * - Of two keys the one pressed last counts, so rolling from one to the next works. */
+enum { ACT_MIN_US=60000, ACT_GAP_US=40000 };
+static const struct { uint32_t buttons, fresh; } act_combos[ACT_COMBOS]={
+    [ACT_SKILL_1]={BTN_L1|BTN_TRIANGLE,BTN_TRIANGLE}, [ACT_SKILL_2]={BTN_L1|BTN_SQUARE,BTN_SQUARE},
+    [ACT_SKILL_3]={BTN_L1|BTN_CIRCLE,BTN_CIRCLE}, [ACT_SKILL_4]={BTN_L1|BTN_CROSS,BTN_CROSS},
+    [ACT_EX_1]={BTN_L1|BTN_L2,BTN_L2}, [ACT_EX_2]={BTN_L1|BTN_R2,BTN_R2},
+    [ACT_DUAL_HEAT]={BTN_L1|BTN_R1,BTN_R1}, [ACT_FLASH_BURST]={BTN_L2|BTN_R2,BTN_L2|BTN_R2},
+    [ACT_STAGE_OBJECT]={BTN_R2|BTN_TRIANGLE,BTN_TRIANGLE},
+};
+enum { ACT_WITH_L1=BTN_SQUARE|BTN_TRIANGLE|BTN_CIRCLE|BTN_CROSS|BTN_R1|BTN_L2|BTN_R2 };
+static struct { uint32_t held, shown, waiting; int now; uint64_t gap, until; } act={0,0,0,-1,0,0};
+static void reset_actions(void) { memset(&act,0,sizeof(act)); act.now=-1; }
+static void apply_actions(PadData *d, uint32_t wanted) {
+    if (wanted & (1u<<ACT_LOCK_ON)) d->buttons|=BTN_R3;
+    if (wanted & (1u<<ACT_MENU_YES)) d->buttons|=BTN_CROSS;
+    if (wanted & (1u<<ACT_MENU_BACK)) d->buttons|=BTN_CIRCLE;
+    if (!camera_free(d->timestamp)) { /* the free camera would turn */
+        if (wanted & (1u<<ACT_NEXT_TARGET)) d->right_x=255;
+        if (wanted & (1u<<ACT_PREV_TARGET)) d->right_x=0;
+    }
+    const uint32_t raw=d->buttons, pressed=wanted & ~act.held;
+    act.held=wanted;
+    for (int i=0;i<ACT_COMBOS;++i) {
+        if (!(pressed & (1u<<i))) continue;
+        const uint32_t fresh=act_combos[i].fresh;
+        act.now=i;
+        act.gap=(act.shown & fresh)==fresh ? d->timestamp+ACT_GAP_US : 0;
+        act.until=(act.gap ? act.gap : d->timestamp)+ACT_MIN_US;
+        break;
+    }
+    if (act.now>=0 && !(wanted & (1u<<act.now)) && d->timestamp>=act.until) act.now=-1;
+    if (act.now<0) {
+        act.waiting=0;
+    } else {
+        const uint32_t buttons=act_combos[act.now].buttons;
+        /* New to the game is what it did not see in the last read: also an attack that is up for the last key's gap. */
+        if (!(buttons & BTN_L1)) act.waiting=0;
+        else if (!(raw & BTN_L1)) act.waiting|=raw & ~act.shown & ACT_WITH_L1 & ~buttons;
+        act.waiting&=raw;
+        d->buttons=(raw & ~act.waiting)|buttons;
+        if (d->timestamp<act.gap) d->buttons&=~act_combos[act.now].fresh;
+        if (!(d->buttons & BTN_L2)) d->l2=0; else if (buttons & BTN_L2) d->l2=255;
+        if (!(d->buttons & BTN_R2)) d->r2=0; else if (buttons & BTN_R2) d->r2=255;
+    }
+    act.shown=d->buttons;
 }
 
 /* Dodge (SPARTAN_KEY_MAP "dodge=<key>"): SpartanPort evades toward where the right stick is pushed.
@@ -1115,7 +1290,7 @@ enum { ENGINE_FPS_COMBO=BTN_R3|BTN_L1|BTN_R1 };
 static uint32_t engine_fps_hidden;
 static bool engine_fps_held;
 static void engine_fps_combo(PadData *d) {
-    const bool held=(d->buttons & ENGINE_FPS_COMBO)==ENGINE_FPS_COMBO;
+    const bool held=(d->buttons & ~keys_only & ENGINE_FPS_COMBO)==ENGINE_FPS_COMBO;
     if (held && !engine_fps_held) {
         spartanportgpu_engine_fps_cycle();
         engine_fps_hidden=ENGINE_FPS_COMBO;
@@ -1126,12 +1301,13 @@ static void engine_fps_combo(PadData *d) {
 }
 /* R3 + L2 opens the port's menu and R3 + R2 the trophy list (gpu/shim/spartanport_overlay.cpp),
  * at half a pull, while the game takes a trigger from a slight one. With R3 held, the trigger and
- * R3 stay hidden from the game until each one is released: a stray R2 uses the item. */
+ * R3 stay hidden from the game until each one is released: a stray R2 uses the item. The controller's
+ * only: on a keyboard, locking on during a dash is just that. */
 enum { OVERLAY_TRIGGERS=BTN_L2|BTN_R2 };
 static uint32_t overlay_chord_hidden;
 static void overlay_chords(PadData *d) {
-    if ((d->buttons & BTN_R3) && (d->buttons & OVERLAY_TRIGGERS))
-        overlay_chord_hidden|=BTN_R3|(d->buttons & OVERLAY_TRIGGERS);
+    const uint32_t own=d->buttons & ~keys_only;
+    if ((own & BTN_R3) && (own & OVERLAY_TRIGGERS)) overlay_chord_hidden|=BTN_R3|(own & OVERLAY_TRIGGERS);
     overlay_chord_hidden&=d->buttons;
     d->buttons&=~overlay_chord_hidden;
     if (overlay_chord_hidden & BTN_L2) d->l2=0;
@@ -1144,7 +1320,9 @@ static void sample(PadData *d) {
     sample_host(d);
     qte_fps_cap(d->timestamp);
     r1_fps_cap(d, __atomic_load_n(&runtime_player_object, __ATOMIC_RELAXED));
-    if (spartanportgpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; reset_dodge(); reset_weapon_cycle(); reset_switch_attack(); return; }
+    if (spartanportgpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; reset_dodge(); reset_weapon_cycle(); reset_switch_attack(); reset_actions(); camera_owed.x=camera_owed.y=0; held_last=held_now; return; }
+    apply_actions(d,host_actions|__atomic_load_n(&autopilot.actions,__ATOMIC_RELAXED)); /* before the recording: a replay needs no keys */
+    keys_only=d->buttons & ~pad_buttons;
     record_sample(d); /* the click sources as they are: a replay plays them again */
     read_inject();
     replay_sample(d);
@@ -1166,9 +1344,10 @@ static void sample(PadData *d) {
     engine_fps_combo(d);
     play_click(d);
     if (hold_after_capture) {
-        if (d->buttons) d->buttons=0;
+        if (d->buttons) { d->buttons=d->l2=d->r2=0; held_now.keys=0; }
         else hold_after_capture=0;
     }
+    note_held(d);
 }
 
 static ABI int32_t pad_init(void) { pthread_mutex_lock(&lock); initialized=1; pthread_mutex_unlock(&lock); return 0; }

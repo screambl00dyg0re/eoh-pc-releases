@@ -30,6 +30,7 @@
 #include "../../src/eoh_trophy_texts.h"
 #include "eoh_gpu.h"
 #include "eoh_install.h"
+#include "eoh_pad.h"
 #include "eoh_report.h"
 #include "eoh_saves.h"
 #include "eoh_setup.h"
@@ -768,41 +769,8 @@ static int bring_save(void) {
     return 0;
 }
 
-/* ---- Trophies: how many, and the next one with its picture from the player's own game ---- */
-static unsigned long long big_endian(const unsigned char *p, int bytes) {
-    unsigned long long n = 0;
-    for (int i = 0; i < bytes; ++i) n = n << 8 | p[i];
-    return n;
-}
-/* TROPnnn.PNG out of the game's trophy00.trp: a header of 0x60 bytes, then per file its name (32 bytes), offset and
- * size (8 each, big endian). NULL when it is not there. */
-static void *trophy_picture(int id, unsigned *bytes) {
-    wchar_t path[PATH];
-    unsigned char head[0x60], entry[0x100];
-    char want[16];
-    void *png = NULL;
-    swprintf(path, PATH, L"%ls\\sce_sys\\trophy\\trophy00.trp", game);
-    snprintf(want, sizeof want, "TROP%03d.PNG", id);
-    FILE *f = _wfopen(path, L"rb");
-    if (!f) return NULL;
-    if (fread(head, 1, sizeof head, f) == sizeof head && !memcmp(head, "\xdc\xa2\x4d\x00", 4)) {
-        const unsigned files = (unsigned)big_endian(head + 0x10, 4), size = (unsigned)big_endian(head + 0x14, 4);
-        for (unsigned i = 0; size >= 0x30 && size <= sizeof entry && i < files && i < 1000; ++i) {
-            if (fread(entry, 1, size, f) != size) break;
-            if (strncmp((const char *)entry, want, 32)) continue;
-            const unsigned long long at = big_endian(entry + 0x20, 8), length = big_endian(entry + 0x28, 8);
-            if (at > 64u << 20 || !length || length > 4u << 20 || fseek(f, (long)at, SEEK_SET)) break;
-            png = malloc((size_t)length);
-            if (png && fread(png, 1, (size_t)length, f) != length) { free(png); png = NULL; }
-            *bytes = (unsigned)length;
-            break;
-        }
-    }
-    fclose(f);
-    return png;
-}
+/* ---- Trophies: how many, and the next one ---- */
 static void trophies_text(void) {
-    static int pictured = -1;
     unsigned flags[4] = {0};
     wchar_t path[PATH];
     swprintf(path, PATH, L"%ls\\trophies.dat", user);
@@ -819,10 +787,6 @@ static void trophies_text(void) {
     }
     if (view.trophies == EOH_TROPHIES) snprintf(view.trophy_next, sizeof view.trophy_next, Tr("Every single one. Well done!"));
     else snprintf(view.trophy_next, sizeof view.trophy_next, Tr("Next: %s"), Tr(eoh_trophy_texts[next][1]));
-    if (pictured == next && view.trophy_picture) return;
-    /* The old picture stays in memory: the window may still be reading it. */
-    view.trophy_picture = trophy_picture(next, &view.trophy_bytes);
-    pictured = next;
 }
 
 /* From the buttons: preparing takes a moment, so it runs beside the window. */
@@ -1116,6 +1080,7 @@ static void swap_update(void) {
         button(Tr("Cancel"), EOH_ACT_CLOSE);
         return;
     }
+    eoh_pad_stop(); /* bin\SDL3.dll makes way too; the window starts it again when this fails */
     const int result = eoh_install_swap(root);
     if (result != EOH_INSTALL_OK) { update_failed(result); return; }
     unlock_update(); /* the new launcher ends the update, and needs it */
@@ -1218,7 +1183,7 @@ static void home_refresh(void) {
     else snprintf(view.mods, sizeof view.mods, Tr("Opens the mods folder"));
     if (shots) snprintf(view.shots, sizeof view.shots, shots == 1 ? Tr("1 picture") : Tr("%d pictures"), shots);
     else snprintf(view.shots, sizeof view.shots, Tr("None yet. Press F12 in the game."));
-    snprintf(view.news, sizeof view.news, Tr("Photo Mode, in the game's own menu."));
+    snprintf(view.news, sizeof view.news, Tr("Practice mode"));
     played_text();
     trophies_text();
     saves_text();
@@ -1461,6 +1426,10 @@ static void act(EohView *v, int action, int number, const char *text) {
     case EOH_ACT_UPDATE: ask_update(); break;
     case EOH_ACT_UPDATE_NOW: start_update(); break;
     case EOH_ACT_UPDATE_SWAP: swap_update(); break;
+    case EOH_ACT_THEME:
+        view.theme = !view.theme;
+        WritePrivateProfileStringW(L"launcher", L"theme", view.theme ? L"dio" : L"jojos", ini);
+        break;
     case EOH_ACT_WEB_RELEASES: open_url(RELEASES_W L"/releases"); break;
     case EOH_ACT_PICK:
         if (!view.checking && choose_folder(Tr("Choose your Eyes of Heaven game folder, or a folder it is in"), path)) check_files(path);
@@ -1560,6 +1529,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     swprintf(settings, PATH, L"%ls\\spartanport.ini", user);
     swprintf(name_file, PATH, L"%ls\\online-name.txt", user);
     choose_language();
+    wchar_t theme[8];
+    GetPrivateProfileStringW(L"launcher", L"theme", L"", theme, 8, ini);
+    view.theme = !wcscmp(theme, L"dio");
     CreateDirectoryW(user, NULL);
     gpu_count = eoh_gpus(gpus, EOH_GPU_MAX, &gpu_chosen);
     read_server();

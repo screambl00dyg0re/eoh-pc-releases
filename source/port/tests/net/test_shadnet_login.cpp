@@ -1,5 +1,6 @@
 // spartanport: signs two test players in to a running shadNet server (default 127.0.0.1:31313),
 // creating their accounts first if needed. Usage: shadnet-login-test [host] [port]
+// With SPARTAN_ONLINE_SERVER_KEY (spartanport_channel.h) all of it encrypted, and one web request too.
 // Exit code 0 when both are signed in and the server accepted the version report.
 #include <chrono>
 #include <cstdio>
@@ -7,6 +8,7 @@
 #include <thread>
 #include "common/elf_info.h"
 #include "shadnet/client.h"
+#include "spartanport_channel_http.h"
 #include "spartanport_shadnet_account.h"
 
 namespace Core {
@@ -75,6 +77,17 @@ int main(int argc, char** argv) {
     Core::Emulator::FillElfInfo("CUSA04909", "JoJo's Bizarre Adventure: Eyes of Heaven");
     int failures = SignIn(host, port, "eohtest_a");
     failures += SignIn(host, port, "eohtest_b");
+    // The web part finds its server by SPARTAN_ONLINE_SERVER, as in the game.
+    const std::string web = SpartanNet::SecureWebServer(host + ":" + std::to_string(port));
+    if (!web.empty()) {
+        httplib::Client client(web);
+        SpartanNet::CheckServerKey(client, web);
+        client.set_connection_timeout(5);
+        const auto answer = client.Get("/status");
+        const bool ok = answer && answer->status == 200;
+        std::printf("web request to %s: %s\n", web.c_str(), ok ? "ok" : "FAIL");
+        failures += !ok;
+    }
     std::printf(failures ? "FAIL: shadnet login\n" : "PASS: shadnet login\n");
     return failures ? 1 : 0;
 }

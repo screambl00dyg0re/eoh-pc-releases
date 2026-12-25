@@ -24,6 +24,18 @@ Taken from FelipePrado0/SpartanPort after our copy of 2026-11-03 (crashes and fr
   05607d87 (nikmparis217-ux, shadPS4 #5463), e94af876 (Mahdi Akbari Zarkesh): compute queue slots.
   9e9cd330: one SDL audio start at a time.
   Pull request 670 (Samyk000), its small parts only: device-address memory flag, wait stages, page table barrier.
+Taken from FelipePrado0/SpartanPort for little graphics memory and Intel (2026-12-22, our 8c2c362):
+  812190af, e7ea71c2 (ethan), 5974d26a, c4c11653 (Sabarivasan), 603a1e14 (Felipe Prado), the clean-up limits of
+  641bd88e (Sabarivasan), 8c7f7cc6, bd2d4b18 (FictionHub).
+Taken from FelipePrado0/SpartanPort for wrong pictures, memory growth and the paused menu (2026-12-23):
+  594593a5 (BeneausVillach, shadPS4 #5444), 990690b1 (sourama, devilismyfriend, Supermedo, DarkSpartan),
+  32fa6ec3 (johulk, shadPS4 #5433), 324024ac (Chris Chreece, shadPS4 #5229), 7a0ed6f8, 7e85ec56 (Mahdi Akbari
+  Zarkesh), 08b193e6 (Sabarivasan), 6f73077a (Felipe Prado), 655b3119 (BeneausVillach, shadPS4 #5453),
+  19744538 (sourama): which contents and which part of a texture are current. 594593a5 replaces our 4bb7e00.
+  e1594f63 (Edouard Durand, ayozetr), bc78995e (Mahdi Akbari Zarkesh): prepared draws with stale vertex inputs.
+  3a555dfc (ReverseLover, shadPS4 #5598, Tim), 88bc57b8 (Claudio Godoi, shadPS4 #5283): clears of colour images.
+  7658a362 (mathe): a full constant ring retires again. def0737f (Felipe Prado): no spinning while paused.
+  0c3ec5d4 (Lucas Daniel Duarte Cabral, shadPS4 #5258, Valdis Bogdans #5446): nested command buffers are freed.
 Online play (gpu/net.cmake), from shadPS4 main commit 143b58a (2026-11-16), GPL-2.0-or-later:
   src/core/net, src/core/libraries/{net,network (netctl, net_ctl_obj, http), np (np_common,
   np_manager, signaling_handler, np_handler, np_matching2, np_signaling, np_web_api, np_auth,

@@ -7,6 +7,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "sdl_window.h"
+#include "spartanport_button_pictures.h"
 #include "spartanport_overlay.h"
 #include "spartanport_png.h"
 #include "spartanport_graphics.h"
@@ -220,6 +221,7 @@ bool WindowSDL::PollEvents() {
     }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+        ButtonPictures::OnEvent(&event);
         if (text_active && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_KEY_DOWN)) {
             std::scoped_lock lock{text_mutex};
             if (event.type == SDL_EVENT_TEXT_INPUT) {
@@ -289,6 +291,7 @@ bool WindowSDL::PollEvents() {
             break;
         }
     }
+    ButtonPictures::Update();
     if (window) {
         const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
         const bool min = (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) != 0;

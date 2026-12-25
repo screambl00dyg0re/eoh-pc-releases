@@ -11,11 +11,16 @@
 #include "core/net/host_net.h"
 #include "core/net/p2p_codec.h"
 #include "core/net/p2p_crypto.h"
+#include "core/net/p2p_proof.h"
 #include "core/net/p2p_transport.h"
 
 using namespace Core::Net;
 using namespace Core::Net::P2P;
 using namespace std::chrono_literals;
+
+extern "C" void spartanportgpu_net_hello_set(const void* data, int size);
+extern "C" int spartanportgpu_net_hello_heard(int max_age_ms, unsigned char* out, int entry_size, int max_entries,
+                                              int* peers);
 
 namespace {
 
@@ -240,6 +245,182 @@ TEST_F(NetP2PSimulation, ProtectedStreamsConnectUnderDelay) {
         clients[i]->Close();
         listeners[i]->Close();
     }
+}
+
+// spartanport: the port's own hello, and packets from strangers (review findings of 2026-12-23). A plain
+// UDP socket on this PC plays the other player or the stranger.
+class NetP2PHello : public NetP2PSimulation {
+protected:
+    struct Raw {
+        Host::NativeSocket socket;
+        Endpoint address;
+        Raw() {
+            Error e;
+            socket = Host::CreateSocket(AF_INET, SOCK_DGRAM, 0, &e);
+            const auto any = Endpoint::IPv4("127.0.0.1", 0);
+            Host::Bind(socket, any.Sockaddr(), any.Length());
+            sockaddr_storage actual{};
+            socklen_t len = sizeof(actual);
+            getsockname(socket, reinterpret_cast<sockaddr*>(&actual), &len);
+            address = Endpoint::FromSockaddr(reinterpret_cast<sockaddr*>(&actual), len);
+        }
+        ~Raw() {
+            Host::CloseSocket(socket);
+        }
+        void Send(const std::vector<u8>& v, u16 port) {
+            const auto to = Endpoint::IPv4("127.0.0.1", port);
+            Host::SendTo(socket, v.data(), v.size(), 0, to.Sockaddr(), to.Length());
+        }
+        // Everything that came within `wait`.
+        std::vector<std::vector<u8>> Take(std::chrono::milliseconds wait) {
+            std::this_thread::sleep_for(wait);
+            std::vector<std::vector<u8>> got;
+            for (;;) {
+                unsigned long waiting = 0;
+                ioctlsocket(socket, FIONREAD, &waiting);
+                if (waiting == 0) {
+                    return got;
+                }
+                std::vector<u8> v(2048);
+                const int n = recv(socket, reinterpret_cast<char*>(v.data()), 2048, 0);
+                v.resize(static_cast<size_t>(std::max(n, 0)));
+                got.push_back(std::move(v));
+            }
+        }
+    };
+    void SetUp() override {
+        start_ = Clock::now();
+        std::this_thread::sleep_for(2ms); // Heard counts in whole milliseconds
+        Proof::ResetForTesting();
+        std::vector<u8> own(23, 9);
+        spartanportgpu_net_hello_set(own.data(), 23);
+    }
+    void TearDown() override {
+        spartanportgpu_net_hello_set("", 0);
+        Proof::ResetForTesting();
+    }
+    static std::vector<u8> HelloOf(u8 rate, const Proof::Key* key = nullptr) {
+        std::vector<u8> v{0x5E, 'E', 'o', 'H'};
+        v.resize(4 + 23, rate);
+        if (key) {
+            const u64 hash = Proof::SipHash(*key, v);
+            v.resize(v.size() + 8);
+            std::memcpy(v.data() + v.size() - 8, &hash, 8);
+        }
+        return v;
+    }
+    // The rate in the only hello heard since this test began, -1 for none. (The list outlives a test: with a
+    // fixed 3 s, the hello of the test before counted too when its port was another one.)
+    static int Heard() {
+        std::this_thread::sleep_for(60ms);
+        unsigned char out[4][24]{};
+        int peers = 0;
+        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start_);
+        const int n = spartanportgpu_net_hello_heard(int(age.count()), &out[0][0], 24, 4, &peers);
+        return n == 1 ? out[0][2] : n == 0 ? -1 : -n;
+    }
+    inline static Clock::time_point start_;
+    inline static const std::vector<u8> kGame{2, 0, 100, 0, 100, 42}; // a game datagram (FrameCodec)
+};
+
+TEST_F(NetP2PHello, StrangersAreNotHeardAndPushNobodyOut) {
+    auto t = Make({});
+    Raw player;
+    Proof::NotePlace("bob", player.address, Clock::now());
+    player.Send(kGame, t->BoundPort());
+    player.Send(HelloOf(30), t->BoundPort());
+    EXPECT_EQ(Heard(), 30);
+    std::vector<std::unique_ptr<Raw>> strangers;
+    for (int i = 0; i < 20; ++i) {
+        strangers.push_back(std::make_unique<Raw>());
+        strangers.back()->Send(kGame, t->BoundPort());
+        strangers.back()->Send(HelloOf(77), t->BoundPort());
+    }
+    EXPECT_EQ(Heard(), 30);
+    EXPECT_TRUE(strangers[0]->Take(300ms).empty()); // and gets no hello from us
+}
+
+TEST_F(NetP2PHello, OnlyWithTheProofOnceOneCame) {
+    auto t = Make({});
+    Raw player;
+    Proof::Key key{1, 2, 3}, wrong{4, 5, 6};
+    Proof::SetKey("bob", key, Clock::now());
+    Proof::NotePlace("bob", player.address, Clock::now());
+    player.Send(kGame, t->BoundPort());
+    player.Send(HelloOf(30), t->BoundPort()); // beta 6: a key, but no proof in the hello
+    EXPECT_EQ(Heard(), 30);
+    player.Send(HelloOf(60, &key), t->BoundPort());
+    EXPECT_EQ(Heard(), 60);
+    player.Send(HelloOf(30), t->BoundPort()); // from his address, but not his
+    player.Send(HelloOf(31, &wrong), t->BoundPort());
+    EXPECT_EQ(Heard(), 60);
+    // Ours: the 23 bytes beta 6 reads, then the proof.
+    const auto got = player.Take(300ms);
+    ASSERT_FALSE(got.empty());
+    ASSERT_EQ(got.back().size(), 4u + 23 + 8);
+    const u64 hash = Proof::SipHash(key, std::span(got.back()).first(27));
+    EXPECT_EQ(std::memcmp(got.back().data() + 27, &hash, 8), 0);
+}
+
+TEST_F(NetP2PHello, MadeUpPlayersDoNotCountNextToAProvenOne) {
+    auto t = Make({});
+    Raw player, stranger;
+    Proof::SetKey("bob", Proof::Key{1}, Clock::now());
+    Proof::NotePlace("bob", player.address, Clock::now());
+    Proof::NotePlace("made up", stranger.address, Clock::now());
+    stranger.Send(kGame, t->BoundPort());
+    stranger.Send(HelloOf(77), t->BoundPort());
+    EXPECT_EQ(Heard(), -1);
+}
+
+TEST_F(NetP2PHello, AnotherNameAtTheSameAddress) {
+    auto t = Make({});
+    Raw player;
+    const Proof::Key old_key{1}, key{2};
+    Proof::SetKey("bob", old_key, Clock::now());
+    Proof::NotePlace("bob", player.address, Clock::now());
+    player.Send(kGame, t->BoundPort());
+    player.Send(HelloOf(30, &old_key), t->BoundPort());
+    EXPECT_EQ(Heard(), 30);
+    Proof::NotePlace("made up", player.address, Clock::now()); // without a key: changes nothing
+    player.Send(HelloOf(31), t->BoundPort());
+    EXPECT_EQ(Heard(), 30);
+    Proof::SetKey("bob2", key, Clock::now());
+    Proof::NotePlace("bob2", player.address, Clock::now());
+    player.Send(HelloOf(60, &key), t->BoundPort());
+    EXPECT_EQ(Heard(), 60);
+}
+
+TEST_F(NetP2PHello, EmptyHellosAreNotAnswered) {
+    auto t = Make({});
+    Raw player;
+    Proof::NotePlace("bob", player.address, Clock::now());
+    player.Send(kGame, t->BoundPort());
+    player.Take(50ms);
+    for (int i = 0; i < 100; ++i) {
+        player.Send({0x5E, 'E', 'o', 'H'}, t->BoundPort());
+    }
+    EXPECT_LE(player.Take(100ms).size(), 2u); // only the hello every 250 ms
+}
+
+TEST_F(NetP2PHello, EmptyPacketsDoNotPileUp) {
+    auto t = Make({});
+    auto socket = t->CreateDatagram();
+    ASSERT_EQ(socket->Bind(100), Error::Ok);
+    Raw stranger;
+    for (int i = 0; i < 6000; ++i) {
+        stranger.Send({2, 0, 100, 0, 100}, t->BoundPort());
+        if (i % 50 == 0) {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    std::this_thread::sleep_for(100ms);
+    u8 buf[16];
+    size_t n = 0;
+    while (socket->RecvFrom(buf, false, nullptr, nullptr).error == Error::Ok) {
+        ++n;
+    }
+    EXPECT_EQ(n, TransportConfig{}.datagram_queue_packets);
 }
 
 } // namespace

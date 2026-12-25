@@ -26,7 +26,7 @@ To play online, open the launcher again and click Online. It asks for a name the
 In the game, press F1 (or R3 + L2 on a controller) for the port's own menu: 60 FPS, graphics,
 buttons, sound, friends, mods and more.
 
-The first start and the first fight load slower than later ones. That's normal.
+The first start takes a little longer, because it gets the graphics ready for your PC. That's normal.
 
 WHAT YOUR PC NEEDS
 - Windows 10 (1903 or newer) or Windows 11, 64-bit.
@@ -34,7 +34,8 @@ WHAT YOUR PC NEEDS
   or newer is a sensible minimum, but I can't test every card.
 - A 64-bit processor with AVX (Intel 2011 or newer, AMD FX or newer).
 
-Is the game slow? In the launcher, open Picture and pick "Low-end PC": 30 FPS at 720p.
+Is the game slow? In the launcher, open Settings, click Change next to Picture and pick "Low-end PC":
+30 FPS at 720p.
 
 UPDATING
 When there's a new version, the launcher says so on its first screen. Click it, then Update now. It
@@ -46,7 +47,8 @@ updates.
 The launcher asks GitHub once per start if there's a newer version. It never downloads anything
 unless you click Update now, and nothing about you is sent. To turn that off, add the line
 update_check=0 under [launcher] in user\launcher.ini.
-To play online, everyone needs beta 6 or newer.
+To play online, everyone in the match needs the newest version. Players on an older one can't see your
+rooms, and you can't see theirs.
 
 YOUR SAVES
 The launcher backs up your save each time you press Play, if it changed. Something wrong with it? Open
@@ -75,12 +77,12 @@ https://github.com/screambl00dyg0re/eoh-pc-releases/issues/new/choose
 
 This is a free fan project. It's not made by, affiliated with or endorsed by Bandai Namco,
 CyberConnect2, Sony or Shueisha. It is not sold, and no donations are taken. No game files are
-included. The only things in here from the game are its logo and its promotional picture in the
-launcher, which belong to its owners (see Credits).
+included. The only things in here from the game are its logo, its promotional picture and one picture
+taken in it with Photo Mode, all in the launcher. They belong to its owners (see Credits).
 
 Credits
 - The game: JoJo's Bizarre Adventure: Eyes of Heaven, by CyberConnect2 and Bandai Namco
-  Entertainment. The game, its characters, and the logo and picture in the launcher belong to their
+  Entertainment. The game, its characters, and the logo and pictures in the launcher belong to their
   owners:
   (c) Hirohiko Araki / SHUEISHA, (c) LUCKY LAND COMMUNICATIONS / SHUEISHA, JoJo's Animation
   Project, (c) BANDAI NAMCO Entertainment Inc.

@@ -952,7 +952,8 @@ bool Pass::EnsureResources(u32 w, u32 h, u32 ow, u32 oh) {
               storage | vk::ImageUsageFlagBits::eTransferDst, w, h) ||
         ((ow != w || oh != h) &&
          !make(before_image, before_view, vk::Format::eR8G8B8A8Unorm,
-               vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst, w, h))) {
+               vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc |
+                   vk::ImageUsageFlagBits::eTransferDst, w, h))) {
         std::printf("DLSS: could not make its images, DLSS off\n");
         return false;
     }
@@ -2391,7 +2392,7 @@ void Pass::Run(VideoCore::ImageId color_id, VideoCore::ImageId composite_depth) 
     if (profiler) profiler->Mark(0xD155'0000ull, [] { return std::string{"DLSS"}; });
     runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
                     vk::AccessFlagBits2::eShaderRead);
-    // Read by DLSS and, when upscaling, copied (before_image).
+    // Read by DLSS.
     runtime.Transit(&color, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eAllCommands,
                     vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead);
     runtime.FlushBarriers();
@@ -2511,19 +2512,10 @@ void Pass::Run(VideoCore::ImageId color_id, VideoCore::ImageId composite_depth) 
                 vk::AccessFlagBits2::eShaderWrite, vk::AccessFlagBits2::eShaderRead);
     }
     if (upscaling) {
-        // The scene as DLSS reads it, kept for the display pass (the HUD's changes are measured
-        // against it).
-        barrier(vk::Image(before_image), vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-                vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eTransferWrite);
-        const vk::ImageCopy copy{
-            .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-            .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-            .extent = {w, h, 1},
-        };
-        cmdbuf.copyImage(color.GetImage(), vk::ImageLayout::eGeneral, vk::Image(before_image),
-                         vk::ImageLayout::eTransferDstOptimal, copy);
-        barrier(vk::Image(before_image), vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eGeneral,
-                vk::AccessFlagBits2::eTransferWrite, vk::AccessFlagBits2::eShaderRead);
+        // Written below from DLSS's result; in the layout the display pass binds it in, also when
+        // nothing comes out this frame.
+        barrier(vk::Image(before_image), vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eMemoryRead);
     }
 
     sl::FrameToken* token = nullptr;
@@ -2722,6 +2714,45 @@ void Pass::Run(VideoCore::ImageId color_id, VideoCore::ImageId composite_depth) 
     late_upscaling = upscaling;
     late_count = 0;
     if (upscaling) {
+        // DLSS's result, shrunk to the render size, back into the scene image, as below without
+        // upscaling. Wherever the HUD is see-through (panels, glows, fades) the game's own pixels
+        // are shown: without this they were the shifted scene DLSS read, and the background shook
+        // under the HUD. The same bytes stay in before_image, to measure the HUD's changes against.
+        barrier(vk::Image(output_image), vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal,
+                rw, vk::AccessFlagBits2::eTransferRead);
+        barrier(vk::Image(before_image), vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eTransferWrite);
+        const vk::ImageBlit shrink{
+            .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(ow), s32(oh), 1}},
+            .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(w), s32(h), 1}},
+        };
+        cmdbuf.blitImage(vk::Image(output_image), vk::ImageLayout::eTransferSrcOptimal,
+                         vk::Image(before_image), vk::ImageLayout::eTransferDstOptimal, shrink,
+                         vk::Filter::eLinear);
+        barrier(vk::Image(output_image), vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eGeneral,
+                vk::AccessFlagBits2::eTransferRead, rw);
+        barrier(vk::Image(before_image), vk::ImageLayout::eTransferDstOptimal,
+                vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferWrite,
+                vk::AccessFlagBits2::eTransferRead);
+        runtime.Transit(&color, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eCopy,
+                        vk::AccessFlagBits2::eTransferWrite);
+        runtime.FlushBarriers();
+        const vk::ImageCopy back{
+            .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .extent = {w, h, 1},
+        };
+        cmdbuf.copyImage(vk::Image(before_image), vk::ImageLayout::eTransferSrcOptimal, color.GetImage(),
+                         vk::ImageLayout::eTransferDstOptimal, back);
+        barrier(vk::Image(before_image), vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eGeneral,
+                vk::AccessFlagBits2::eTransferRead, vk::AccessFlagBits2::eShaderRead);
+        static bool steady_hud = false;
+        if (!steady_hud) {
+            steady_hud = true;
+            std::printf("DLSS: the HUD is drawn over DLSS's scene (%ux%u)\n", w, h);
+        }
         // The HUD is drawn into the scene image at the render size next; the display pass adds it
         // to DLSS's output (OnDisplayPass).
         composed_pending = true;

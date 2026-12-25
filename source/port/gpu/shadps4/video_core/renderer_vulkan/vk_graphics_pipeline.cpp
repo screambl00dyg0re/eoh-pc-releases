@@ -87,10 +87,13 @@ GraphicsPipeline::GraphicsPipeline(
     BuildDescSetLayout(preloading);
     const auto debug_str = GetDebugString();
 
+    if (key.motion_vectors && Shader::MotionVectors::pushed) {
+        push_size = sizeof(Shader::PushData);
+    }
     const vk::PushConstantRange push_constants = {
         .stageFlags = AllGraphicsStageBits,
         .offset = 0,
-        .size = sizeof(Shader::PushData),
+        .size = push_size,
     };
 
     const vk::DescriptorSetLayout set_layout = *desc_layout;

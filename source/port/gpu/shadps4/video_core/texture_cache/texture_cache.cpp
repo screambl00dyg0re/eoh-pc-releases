@@ -17,6 +17,7 @@
 #include "core/memory.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
+#include "video_core/renderer_vulkan/vk_button_pictures.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -124,14 +125,25 @@ void TextureCache::WatchReadback(VAddr address, u64 size) {
 }
 
 void TextureCache::RetireReadbacks() {
+    auto* mem = Core::Memory::Instance();
     pending_readbacks.Retire([this](u64 tick) { return scheduler.IsFree(tick); },
-        [this](auto& entry) {
+        [this, mem](auto& entry) {
             if (entry.valid) {
-                entry.payload.Invalidate();
-                Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(entry.address),
-                    entry.payload.mapped, entry.size);
+                bool cpu_overwrote = false;
+                if (!entry.watched && entry.has_release_hash) {
+                    if (mem->ClampRangeSize(entry.address, entry.size) != entry.size ||
+                        XXH3_64bits(std::bit_cast<const u8*>(entry.address), entry.size) !=
+                            entry.release_hash) {
+                        cpu_overwrote = true;
+                    }
+                }
+                if (!cpu_overwrote) {
+                    entry.payload.Invalidate();
+                    mem->TryWriteBacking(std::bit_cast<u8*>(entry.address),
+                                         entry.payload.mapped, entry.size);
+                    ++readbacks_completed;
+                }
                 if (entry.watched) WatchReadback<false>(entry.address, entry.size);
-                ++readbacks_completed;
             }
             runtime.GetStagingPool().FreeDeferred(entry.payload);
         });
@@ -153,8 +165,16 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
         // 1x1 exposure copy, but not to its bytes. That write need not wait for the GPU: the
         // copy only stops protecting its page and is still published when the GPU is done.
         if (stale_readbacks && source == ReadbackSource::CpuWrite) {
+            auto* mem = Core::Memory::Instance();
             readbacks_released += pending_readbacks.ReleaseOutside(address, size, 64_KB,
-                [this](auto& entry) { WatchReadback<false>(entry.address, entry.size); });
+                [this, mem](auto& entry) {
+                    if (mem->ClampRangeSize(entry.address, entry.size) == entry.size) {
+                        entry.release_hash =
+                            XXH3_64bits(std::bit_cast<const u8*>(entry.address), entry.size);
+                        entry.has_release_hash = true;
+                    }
+                    WatchReadback<false>(entry.address, entry.size);
+                });
         }
         if (!pending_readbacks.RequiredTick(address, size, exact)) {
             if (exact && pending_readbacks.RequiredTick(address, size)) ++readbacks_neighbors;
@@ -402,50 +422,6 @@ std::optional<TextureCache::PendingDownload> TextureCache::RecordImageDownload(I
     return PendingDownload{image.info.guest_address, download_size, download};
 }
 
-void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
-    Image& image = slot_images[image_id];
-    ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
-                     ReadbackSource::ImageDownload);
-    if (False(image.flags & ImageFlagBits::GpuModified)) {
-        return;
-    }
-    const u32 download_size = image.info.pitch * image.info.size.height * image.info.size.depth *
-                              image.info.resources.layers * (image.info.num_bits / 8);
-    ASSERT(download_size <= image.info.guest_size);
-    const auto download =
-        runtime.GetStagingPool().Request(download_size, MemoryType::HostCached, 16, !sync);
-    const vk::BufferImageCopy image_download = {
-        .bufferOffset = download.offset,
-        .bufferRowLength = image.info.pitch,
-        .bufferImageHeight = image.info.size.height,
-        .imageSubresource =
-            {
-                .aspectMask = image.info.props.is_depth ? vk::ImageAspectFlagBits::eDepth
-                                                        : vk::ImageAspectFlagBits::eColor,
-                .mipLevel = 0,
-                .baseArrayLayer = 0,
-                .layerCount = image.info.resources.layers,
-            },
-        .imageOffset = {0, 0, 0},
-        .imageExtent = {image.info.size.width, image.info.size.height, image.info.size.depth},
-    };
-    runtime.DownloadImage(&image, download.buffer, std::span{&image_download, 1});
-    if (sync) {
-        scheduler.Finish();
-        download.Invalidate();
-        Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image.info.guest_address),
-                                                  download.mapped, download_size);
-    } else {
-        scheduler.DeferPriorityOperation(
-            [this, device_addr = image.info.guest_address, download, download_size] {
-                download.Invalidate();
-                Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(device_addr),
-                                                          download.mapped, download_size);
-                runtime.GetStagingPool().FreeDeferred(download);
-            });
-    }
-}
-
 void TextureCache::DiagDumpImage(ImageId image_id, const char* tag) {
     Image& image = slot_images[image_id];
     const u32 bytes_per_pixel = image.info.num_bits / 8;
@@ -616,11 +592,35 @@ void TextureCache::InvalidateAlias(Image& image) {
     }
 }
 
+// spartanport: every page of the image is still write-protected.
+static bool FullyTracked(const Image& image) {
+    return image.track_addr == image.info.guest_address &&
+           image.track_addr_end == image.info.guest_address + image.info.guest_size;
+}
+
+// spartanport: marking and refresh must hash identical bytes. Unmapped images still upload
+// through sparse memory; a missing hash must never turn that upload into a cache hit.
+// A GPU-dirty image's guest pages may be read-protected (SPARTAN_READBACKS=2): reading them
+// would force a synchronous download, and its contents come from the buffer anyway.
+std::optional<u64> TextureCache::MaybeDirtyHash(const Image& image) {
+    if (True(image.flags & ImageFlagBits::GpuDirty)) {
+        return std::nullopt;
+    }
+    const auto address = image.info.guest_address;
+    const auto size = image.info.guest_size;
+    if (Core::Memory::Instance()->ClampRangeSize(address, size) != size) {
+        return std::nullopt;
+    }
+    return XXH3_64bits(std::bit_cast<const u8*>(address), size);
+}
+
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
-    if (image.hash == 0) {
-        // Initialize hash
-        const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
-        image.hash = XXH3_64bits(addr, image.info.guest_size);
+    // spartanport: a full upload changes the reference; refresh it before the next CPU write.
+    // Once a boundary page is unprotected, writes there no longer fault: keep the reference
+    // UntrackImageHead/Tail recorded while the whole image was watched.
+    const bool clean = False(image.flags & ImageFlagBits::Dirty);
+    if (FullyTracked(image) && (image.hash == 0 || clean)) {
+        image.hash = MaybeDirtyHash(image).value_or(0);
     }
     image.flags |= ImageFlagBits::MaybeCpuDirty;
     UntrackImage(image_id);
@@ -781,6 +781,13 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         // Inherit image usage
         auto& new_image = slot_images[new_image_id];
         new_image.usage = old_image.usage;
+        // spartanport: initialize added layers/mips before copying; track before uploading.
+        if (new_info.num_samples == 1 &&
+            (new_info.resources.layers > old_image.info.resources.layers ||
+             new_info.resources.levels > old_image.info.resources.levels)) {
+            TrackImage(new_image_id);
+            RefreshImage(new_image);
+        }
         new_image.flags &= ~ImageFlagBits::Dirty;
         // When creating a depth buffer through overlap resolution don't clear it on first use.
         new_image.info.meta_info.htile_clear_mask = 0;
@@ -1058,12 +1065,50 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                     return {merged_image_id, -1, -1};
                 }
 
-                // We need to have a larger, already allocated image to copy this one into
-                if (merged_image_id) {
-                    auto& merged_image = slot_images[merged_image_id];
-                    runtime.CopyMip(&cache_image, &merged_image, mip, slice);
-                    FreeImage(cache_image_id);
+                // spartanport: create the parent now so GPU-written child texels survive;
+                // creating it later from guest memory would lose those texels.
+                if (!merged_image_id) {
+                    merged_image_id =
+                        slot_images.insert(instance, runtime, slot_image_views, image_info);
+                    RegisterImage(merged_image_id);
+                    // Track before the upload reads guest memory, as UpdateImage does, so a
+                    // CPU write during the upload marks the parent dirty.
+                    TrackImage(merged_image_id);
+                    RefreshImage(slot_images[merged_image_id]);
                 }
+                auto& merged_image = slot_images[merged_image_id];
+                // spartanport: preserve a maybe-dirty child only if its guest bytes are unchanged.
+                if (True(cache_image.flags & ImageFlagBits::MaybeCpuDirty)) {
+                    const auto hash = MaybeDirtyHash(cache_image);
+                    if (hash && cache_image.hash == *hash) {
+                        cache_image.flags &= ~ImageFlagBits::MaybeCpuDirty;
+                    }
+                }
+                // spartanport: copy only GPU-written child texels the parent's fresh upload
+                // lacks; a dirty or CPU-only child would overwrite it with stale data. A
+                // multisampled child is never uploaded (it stays Dirty); its texels are GPU-only.
+                if (cache_image.SafeToDownload() || cache_image.info.guest_samples > 1) {
+                    // spartanport: large parents may not have upload hashes yet. Record the
+                    // copied mip's mapped guest baseline before preserving GPU-only child data.
+                    // Skip a GPU-dirty parent, as MaybeDirtyHash does: its guest pages may be
+                    // read-protected, and reading them forces a synchronous download.
+                    if (merged_image.mip_hashes[mip] == 0 &&
+                        False(merged_image.flags & ImageFlagBits::GpuDirty)) {
+                        const auto& layout = merged_image.info.mips_layout[mip];
+                        const VAddr address = merged_image.info.guest_address + layout.offset;
+                        if (Core::Memory::Instance()->ClampRangeSize(address, layout.size) ==
+                            layout.size) {
+                            merged_image.mip_hashes[mip] =
+                                XXH3_64bits(std::bit_cast<const u8*>(address), layout.size);
+                        }
+                    }
+                    runtime.CopyMip(&cache_image, &merged_image, mip, slice);
+                }
+                // spartanport: a descriptor bound to the retired child must move to the parent.
+                if (cache_image.binding.is_bound) {
+                    cache_image.binding.needs_rebind = 1u;
+                }
+                FreeImage(cache_image_id);
             }
         }
     }
@@ -1074,14 +1119,33 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, info);
     RegisterImage(new_image_id);
+    // spartanport: protect guest bytes before validating the untracked maybe-dirty source.
+    TrackImage(new_image_id);
 
     auto& src_image = slot_images[image_id];
     auto& new_image = slot_images[new_image_id];
 
-    RefreshImage(new_image);
-    // spartanport: only GPU-written contents are newer than guest memory. The old image of a
-    // reused address holds the texture the game has since replaced (Jotaro's grey eyes in EoH).
+    // spartanport: a neighboring CPU write may leave the source's GPU-only texels valid.
+    if (True(src_image.flags & ImageFlagBits::MaybeCpuDirty)) {
+        const auto hash = MaybeDirtyHash(src_image);
+        if (hash && src_image.hash == *hash) {
+            src_image.flags &= ~ImageFlagBits::MaybeCpuDirty;
+        }
+    }
+    // spartanport: a CPU write to one mip marks the whole image dirty. Refreshing a GPU-written
+    // source uploads only the mips whose guest bytes changed and keeps the other GPU-written
+    // mips, so the source becomes clean and its full copy below loses none of them.
     if (True(src_image.flags & ImageFlagBits::GpuModified)) {
+        RefreshImage(src_image);
+    }
+    // spartanport: copy only GPU-written data absent from guest memory; a dirty source would
+    // overwrite the replacement's fresh upload with stale texels: the old image of a reused
+    // address holds the texture the game has since replaced (Jotaro's grey eyes in EoH).
+    // RefreshImage never uploads a multisampled image (it stays Dirty), so its only contents
+    // are the GPU copy.
+    const bool src_has_gpu_data = src_image.SafeToDownload() || src_image.info.guest_samples > 1;
+    RefreshImage(new_image);
+    if (src_has_gpu_data) {
         runtime.CopyImage(&src_image, &new_image);
     }
 
@@ -1090,7 +1154,6 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     }
 
     FreeImage(image_id);
-    TrackImage(new_image_id);
     return new_image_id;
 }
 
@@ -1470,23 +1533,22 @@ void TextureCache::RefreshImage(Image& image) {
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
         False(image.flags & ImageFlagBits::CpuDirty)) {
-        // The image size should be less than page size to be considered MaybeCpuDirty
-        // So this calculation should be very uncommon and reasonably fast
-        // For now we'll just check up to 64 first pixels
-        const auto addr = std::bit_cast<u8*>(image.info.guest_address);
-        const u32 w = std::min(image.info.size.width, u32(8));
-        const u32 h = std::min(image.info.size.height, u32(8));
-
-        const u32 s_w = image.info.props.is_block ? Common::DivCeil(w, 4u) : w;
-        const u32 s_h = image.info.props.is_block ? Common::DivCeil(h, 4u) : h;
-        const u32 size = s_w * s_h * (image.info.num_bits / 8);
-        const u64 hash = XXH3_64bits(addr, size);
-        if (image.hash == hash) {
+        // spartanport: compare the whole small image, matching its pre-write reference.
+        const auto hash = MaybeDirtyHash(image);
+        // spartanport: unchanged guest bytes cannot rule out pending GPU buffer writes.
+        if (hash && image.hash == *hash && False(image.flags & ImageFlagBits::GpuDirty)) {
             image.flags &= ~ImageFlagBits::MaybeCpuDirty;
             return;
         }
-        image.hash = hash;
+        image.hash = hash.value_or(0);
     }
+
+    // By the guest's bytes, which are stale and may be read-protected where the GPU wrote them.
+    image.button_sheet =
+        Vulkan::ButtonPictureImages::Candidate(image.info) &&
+                !buffer_cache.IsRegionGpuModified(image.info.guest_address, image.info.guest_size)
+            ? Vulkan::ButtonPictureImages::Identify(image.info)
+            : 0;
 
     const u32 num_layers = image.info.resources.layers;
     const u32 num_mips = image.info.resources.levels;
@@ -1502,14 +1564,25 @@ void TextureCache::RefreshImage(Image& image) {
             image.info.props.is_volume ? std::max(image.info.size.depth >> m, 1u) : 1u;
         const auto [mip_size, mip_pitch, mip_height, mip_offset] = image.info.mips_layout[m];
 
-        // Protect GPU modified resources from accidental CPU reuploads.
-        if (is_gpu_modified && !is_gpu_dirty) {
-            const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
-            const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
-            if (image.mip_hashes[m] == hash) {
+        // spartanport: record a reference on uploads that may later hold GPU-written texels.
+        // Hash only fully mapped mips, matching the sparse upload's treatment of missing pages.
+        // A GPU-dirty upload comes from the buffer and its guest pages may be read-protected
+        // (MaybeDirtyHash): drop the reference instead of reading them.
+        const u8* mip_addr = std::bit_cast<const u8*>(image.info.guest_address) + mip_offset;
+        if (is_gpu_dirty) {
+            image.mip_hashes[m] = 0;
+        }
+        const bool track =
+            !is_gpu_dirty &&
+            (is_gpu_modified || mip_size <= 64_KB || image.usage.storage ||
+             image.usage.render_target || image.usage.depth_target) &&
+            Core::Memory::Instance()->ClampRangeSize(VAddr(mip_addr), mip_size) == mip_size;
+        if (track) {
+            const u64 mip_hash = XXH3_64bits(mip_addr, mip_size);
+            if (is_gpu_modified && image.mip_hashes[m] == mip_hash) {
                 continue;
             }
-            image.mip_hashes[m] = hash;
+            image.mip_hashes[m] = mip_hash;
         }
 
         const u32 extent_width = mip_pitch ? std::min(mip_pitch, width) : width;
@@ -1714,6 +1787,14 @@ void TextureCache::UntrackImageHead(ImageId image_id) {
     if (!image.IsTracked() || image_begin < image.track_addr) {
         return;
     }
+    // spartanport: on a two-page image, unprotecting the first boundary page lets later CPU
+    // writes there in without a fault, and untracking the other page marks it maybe-dirty;
+    // record the reference while every byte of the clean image is watched.
+    if (FullyTracked(image) && False(image.flags & ImageFlagBits::Dirty) &&
+        tracker.GetNextPageAddr(image.info.guest_address) ==
+            tracker.GetPageAddr(image.info.guest_address + image.info.guest_size)) {
+        image.hash = MaybeDirtyHash(image).value_or(0);
+    }
     const auto addr = tracker.GetNextPageAddr(image_begin);
     const auto size = addr - image_begin;
     image.track_addr = addr;
@@ -1733,6 +1814,14 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
         return;
     }
     ASSERT(image.track_addr_end != 0);
+    // spartanport: on a two-page image, unprotecting the first boundary page lets later CPU
+    // writes there in without a fault, and untracking the other page marks it maybe-dirty;
+    // record the reference while every byte of the clean image is watched.
+    if (FullyTracked(image) && False(image.flags & ImageFlagBits::Dirty) &&
+        tracker.GetNextPageAddr(image.info.guest_address) ==
+            tracker.GetPageAddr(image.info.guest_address + image.info.guest_size)) {
+        image.hash = MaybeDirtyHash(image).value_or(0);
+    }
     const auto addr = tracker.GetPageAddr(image_end);
     const auto size = image_end - addr;
     image.track_addr_end = addr;
@@ -1809,7 +1898,6 @@ void TextureCache::GarbageCollectImages() {
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
-        const bool tiled = image.info.IsTiled();
         // spartanport: a neighboring CPU write can leave the only valid contents on the GPU.
         // GPU-dirty images are not kept; their data is in the buffer cache.
         // Keep unresolved images below critical; test usage so the first pass can free them too.
@@ -1817,29 +1905,17 @@ void TextureCache::GarbageCollectImages() {
             True(image.flags & ImageFlagBits::GpuModified) && !download &&
             False(image.flags & ImageFlagBits::GpuDirty) &&
             False(image.flags & ImageFlagBits::CpuDirty) && total_used_memory < critical_gc_memory;
-        if ((tiled && download) || gpu_contents_unresolved) {
-            // This is a workaround for now. We can't handle non-linear image downloads.
-            // spartanport: report kept tiled or unresolved images and move them behind evictable
-            // entries.
+        if (download || gpu_contents_unresolved) {
+            // spartanport: GPU-written images stay, reported and moved behind evictable entries.
+            // Writing a linear one back before evicting it corrupted textures across the game
+            // under memory pressure (#1059: reproduced with a 1500 MiB budget, gone when kept).
             ++gc_kept;
             gc_kept_bytes += image.info.guest_size;
             lru_cache.Touch(image.lru_id, gc_tick);
             return false;
         }
-        if (download && !pressured) {
-            // spartanport: kept linear images must not block the next pass either.
-            lru_cache.Touch(image.lru_id, gc_tick);
-            return false;
-        }
         // spartanport: only actual evictions spend the deletion budget.
         --num_deletions;
-        if (download) {
-            // spartanport: synchronously, while the image still protects its pages. A deferred
-            // write-back landed after FreeImage had unprotected them, over whatever the game
-            // had meanwhile stored there (e.g. its heap after unloading an area).
-            DownloadImageMemory(image_id, true);
-            ++gc_downloads;
-        }
         ++gc_evictions;
         FreeImage(image_id);
         if (total_used_memory < critical_gc_memory) {
@@ -1866,20 +1942,20 @@ void TextureCache::GarbageCollectImages() {
         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
     }
     // spartanport: evictions under memory pressure, at most every 5 s (SPARTAN_FRAME_STATS or not).
-    if (pressured || gc_downloads != 0) {
+    if (pressured) {
         const auto now = std::chrono::steady_clock::now();
         if (now - gc_report_time >= std::chrono::seconds(5)) {
             // spartanport: expose tiled or unresolved images that the latest pass cannot evict.
             std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu): "
-                        "%llu images evicted, %llu written back since the last report; "
+                        "%llu images evicted since the last report; "
                         "%llu old GPU-written images kept (%llu MiB)\n",
                         (unsigned long long)(total_used_memory >> 20),
                         (unsigned long long)(pressure_gc_memory >> 20),
                         (unsigned long long)(critical_gc_memory >> 20),
-                        (unsigned long long)gc_evictions, (unsigned long long)gc_downloads,
+                        (unsigned long long)gc_evictions,
                         (unsigned long long)gc_kept, (unsigned long long)(gc_kept_bytes >> 20));
             gc_report_time = now;
-            gc_evictions = gc_downloads = 0;
+            gc_evictions = 0;
         }
     }
 }

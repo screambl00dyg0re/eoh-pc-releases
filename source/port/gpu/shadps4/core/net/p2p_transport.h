@@ -77,6 +77,7 @@ struct TransportConfig {
     NetworkSimulation simulation; // spartanport
     TcpConfig tcp;
     size_t datagram_queue_bytes = 40 * 1024; // per vport, PS4's SO_RCVBUF
+    size_t datagram_queue_packets = 2048;    // spartanport: empty packets have no bytes to count
     size_t signaling_queue_packets = 256;    // per channel
     size_t signaling_channels = 1;
     std::function<size_t(std::span<const u8>)> classify_signaling;

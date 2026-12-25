@@ -396,4 +396,142 @@ TEST(NetP2PTcp, AppIoBeforeAndAfterConnection) {
     EXPECT_EQ(a.Send({&byte, 1}, now).error, Error::NotConn);
 }
 
+// ---------------------------------------------------------------------------------------------
+// spartanport: review findings of 2026-12-23
+// ---------------------------------------------------------------------------------------------
+
+// A connected TcpConnection whose peer is this test: `out` holds what it sent.
+struct Solo {
+    Clock::time_point now{};
+    struct Sent {
+        u32 seq;
+        u8 flags;
+        size_t len;
+    };
+    std::vector<Sent> out;
+    TcpConfig config;
+    TcpConnection c{config, Pseudo(1, 2), 1, 2, 1000, [this](std::span<const u8> s) {
+                        const auto seg = ParseTcpSegment(s);
+                        out.push_back({seg->seq, seg->flags, seg->payload.size()});
+                    }};
+
+    void Peer(u32 seq, u32 ack, u8 flags, u16 window, std::span<const u8> data = {},
+              std::optional<u16> mss = {}) {
+        c.OnSegment({2, 1, seq, ack, flags, window, mss, data}, now);
+    }
+    void Open(u16 mss = 1200, u16 window = 60000) {
+        c.Connect(now);
+        Peer(9000, 1001, TcpFlag::Syn | TcpFlag::Ack, window, {}, mss);
+        out.clear();
+    }
+    void Advance(Clock::duration d) {
+        const auto end = now + d;
+        for (auto n = c.NextDeadline(); n && *n <= end; n = c.NextDeadline()) {
+            now = std::max(now, *n);
+            c.OnTimer(now);
+        }
+        now = end;
+    }
+};
+
+TEST(NetP2PTcp, FastRetransmitSendsOnlyBytesSentBefore) {
+    Solo s;
+    s.Open();
+    std::vector<u8> data(100, 1);
+    s.c.Send(data, s.now); // 100 bytes in flight, then no room, and more waits here
+    s.Peer(9001, 1001, TcpFlag::Ack, 0);
+    data.resize(1000, 2);
+    s.c.Send(data, s.now);
+    s.out.clear();
+    for (int i = 0; i < 3; ++i) {
+        s.Peer(9001, 1001, TcpFlag::Ack, 0);
+    }
+    ASSERT_EQ(s.out.size(), 1u);
+    EXPECT_EQ(s.out[0].seq, 1001u);
+    EXPECT_EQ(s.out[0].len, 100u);
+}
+
+TEST(NetP2PTcp, WindowZeroWithDataInFlightAsksTheOtherSide) {
+    Solo s;
+    s.Open();
+    const std::vector<u8> data(1000, 1);
+    s.c.Send(data, s.now);
+    s.Peer(9001, 1001, TcpFlag::Ack, 0);
+    s.out.clear();
+    s.Advance(2s);
+    ASSERT_FALSE(s.out.empty());
+    EXPECT_EQ(s.out[0].seq, 1000u); // one before: always answered
+    // Still no room, but it answers: never given up.
+    for (int i = 0; i < 60; ++i) {
+        s.Advance(60s);
+        s.Peer(9001, 1001, TcpFlag::Ack, 0);
+    }
+    EXPECT_EQ(s.c.State(), TcpState::Established);
+    s.out.clear();
+    s.Peer(9001, 1001, TcpFlag::Ack, 5000); // room again: the data goes at once
+    ASSERT_FALSE(s.out.empty());
+    EXPECT_EQ(s.out[0].seq, 1001u);
+    EXPECT_EQ(s.out[0].len, 1000u);
+}
+
+TEST(NetP2PTcp, WindowZeroAndNoAnswerTimesOut) {
+    Solo s;
+    s.Open();
+    s.c.Send(std::vector<u8>(1000, 1), s.now);
+    s.Peer(9001, 1001, TcpFlag::Ack, 0);
+    s.Advance(1h);
+    EXPECT_EQ(s.c.State(), TcpState::Closed);
+    EXPECT_EQ(s.c.PendingError(), Error::TimedOut);
+}
+
+TEST(NetP2PTcp, ClosedConnectionIsForgottenWhenTheOtherSideNeverCloses) {
+    Solo s;
+    s.Open();
+    s.c.Close(s.now);
+    s.Peer(9001, 1002, TcpFlag::Ack, 60000);
+    ASSERT_EQ(s.c.State(), TcpState::FinWait2);
+    const std::vector<u8> late(1000, 3);
+    s.Peer(9001, 1002, TcpFlag::Ack, 60000, late);
+    EXPECT_EQ(s.c.BytesToRead(), 0u); // confirmed, not kept
+    s.Advance(59s);
+    EXPECT_EQ(s.c.State(), TcpState::FinWait2);
+    s.Advance(2s);
+    EXPECT_EQ(s.c.State(), TcpState::Closed);
+}
+
+TEST(NetP2PTcp, HalfClosedConnectionStaysOpenForReading) {
+    Solo s;
+    s.Open();
+    s.c.Shutdown(s.now); // only sending ends
+    s.Peer(9001, 1002, TcpFlag::Ack, 60000);
+    s.Advance(1h);
+    ASSERT_EQ(s.c.State(), TcpState::FinWait2);
+    const std::vector<u8> late(1000, 3);
+    s.Peer(9001, 1002, TcpFlag::Ack, 60000, late);
+    EXPECT_EQ(s.c.BytesToRead(), 1000u);
+}
+
+TEST(NetP2PTcp, ClosedConnectionStopsAskingForRoom) {
+    Solo s;
+    s.Open();
+    s.Peer(9001, 1001, TcpFlag::Ack, 0);
+    s.c.Send(std::vector<u8>(1000, 1), s.now);
+    s.Advance(1h);
+    EXPECT_EQ(s.c.State(), TcpState::Established); // open: asks as long as it takes
+    s.c.Close(s.now);
+    s.Advance(1h);
+    EXPECT_EQ(s.c.State(), TcpState::Closed);
+}
+
+TEST(NetP2PTcp, LargestSegmentOfZeroStillSends) {
+    for (const u16 mss : {0, 1, 63}) {
+        Solo s;
+        s.Open(mss);
+        s.c.Send(std::vector<u8>(1000, 1), s.now);
+        ASSERT_FALSE(s.out.empty()) << mss;
+        EXPECT_EQ(s.out[0].len, 64u) << mss;
+        EXPECT_TRUE(s.c.NextDeadline()) << mss;
+    }
+}
+
 } // namespace

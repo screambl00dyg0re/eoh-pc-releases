@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
 #include <cstring>
 
 #include "core/net/p2p_codec.h"
@@ -95,6 +96,28 @@ std::optional<CommunicationId> Keyring::GetCommunicationId() const {
 FramingCodec::FramingCodec(std::shared_ptr<Keyring> keyring, BroadcastObserver broadcast_observer)
     : keyring(std::move(keyring)), broadcast_observer(std::move(broadcast_observer)) {}
 
+void FramingCodec::CountProtection(const Endpoint& from, bool plain, bool reset) {
+    if (!plain) {
+        if (protected_packets.fetch_add(1, std::memory_order_relaxed) == 0) {
+            std::fprintf(stderr, "Online: packets: the first signed or encrypted one came\n");
+        }
+        return;
+    }
+    if (!keyring->Find(from)) {
+        return;
+    }
+    const u64 n = (reset ? plain_resets : plain_packets).fetch_add(1, std::memory_order_relaxed) + 1;
+    u64 step = 1; // told at 1, 10, 100, ...
+    while (step < n) {
+        step *= 10;
+    }
+    if (step == n) {
+        std::fprintf(stderr, "Online: packets: %llu plain %s although there is a key (%llu signed or encrypted)\n",
+                     static_cast<unsigned long long>(n), reset ? "resets" : "ones",
+                     static_cast<unsigned long long>(protected_packets.load(std::memory_order_relaxed)));
+    }
+}
+
 Codec::Decoded FramingCodec::Decode(std::span<const u8> packet, const Endpoint& from) {
     Decoded out;
     if (packet.size() < 2 || packet[0] != Marker || (packet[1] & FlagValid) == 0) {
@@ -164,6 +187,9 @@ Codec::Decoded FramingCodec::Decode(std::span<const u8> packet, const Endpoint& 
         out.payload.assign(body.begin(), body.end());
     }
 
+    if (!signaling) {
+        CountProtection(from, mode == 0, stream && out.payload.size() > 13 && (out.payload[13] & TcpFlag::Rst));
+    }
     out.kind = stream ? Kind::Stream : signaling ? Kind::Signaling : Kind::Datagram;
     out.src_vport = src_vport;
     out.dst_vport = dst_vport;

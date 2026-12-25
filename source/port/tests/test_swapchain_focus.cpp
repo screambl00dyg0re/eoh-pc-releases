@@ -24,6 +24,10 @@ namespace SpartanOverlay {
     bool PhotoControls() { return false; }
     void SetTextEntry(bool, const std::string&, const std::string&) {}
 }
+namespace ButtonPictures {
+    void OnEvent(const void*) {}
+    void Update() {}
+}
 
 // Log/assert stubs for standalone test builds.
 // WindowSDL in shim/window.cpp references Common::Log when built into the GPU library,

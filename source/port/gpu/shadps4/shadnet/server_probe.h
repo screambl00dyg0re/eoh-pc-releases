@@ -15,6 +15,7 @@ enum class ProbeResult {
     Ok,              // reachable and protocol version matches SHAD_PROTOCOL_VERSION
     Unreachable,     // DNS failure, connect failure, or timeout
     VersionMismatch, // reachable, but ServerInfo protocol version differs from ours
+    WrongKey,        // spartanport: encrypted, but not our server's key
     ProtocolError,   // reachable, but the ServerInfo handshake was malformed/absent
 };
 

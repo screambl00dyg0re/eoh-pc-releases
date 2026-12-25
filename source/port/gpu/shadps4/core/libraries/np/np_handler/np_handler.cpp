@@ -34,6 +34,10 @@ constexpr const char* kNotAServerText =
     "The server address in server.txt (in the game folder) doesn't answer like an online server. Check "
     "that address, then restart the game.";
 
+constexpr const char* kWrongKeyText =
+    "The game couldn't make sure that this is the real online server, so it didn't sign in. If you use a public "
+    "network, try another one. Otherwise download the newest version of the PC port.";
+
 std::string ProtocolVersionText(u32 server_version) {
     if (server_version > ShadNet::SHAD_PROTOCOL_VERSION) {
         return "This version of the PC port is too old for the online server. Download the newest "
@@ -62,6 +66,8 @@ std::string SignInFailedText(ShadNet::ShadNetState state, const std::string& npi
     case ShadNet::ShadNetState::FailureToken:
         return "The online server refused the sign-in for " + npid +
                ". Restart the game to try again later.";
+    case ShadNet::ShadNetState::FailureServerKey:
+        return kWrongKeyText;
     default:
         return kNoServerText;
     }
@@ -223,6 +229,11 @@ void NpHandler::Initialize() {
                             "shadNet for this run (saved setting unchanged)",
                             host, port);
                 ImGui::ShadNetNotify::Push(ImGui::ShadNetNotify::Kind::Off, kNotAServerText);
+                break;
+            case ShadNet::ProbeResult::WrongKey:
+                LOG_WARNING(NpHandler, "{}:{} doesn't have our server's key; disabling shadNet for this run", host,
+                            port);
+                ImGui::ShadNetNotify::Push(ImGui::ShadNetNotify::Kind::Off, kWrongKeyText);
                 break;
             default: // Unreachable
                 LOG_WARNING(NpHandler,

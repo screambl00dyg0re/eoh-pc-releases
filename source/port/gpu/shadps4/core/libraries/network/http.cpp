@@ -35,6 +35,7 @@
 
 #if __has_include(<httplib.h>)
 #include <httplib.h>
+#include "spartanport_channel_http.h"
 #define ORBIS_HTTP_WITH_HTTPLIB 1
 #endif
 
@@ -883,6 +884,7 @@ static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_
                 LOG_INFO(Lib_Http, "{}://{}: server cert verification disabled (ssl_flags={:#x})",
                          plan.scheme, plan.host, plan.settings.ssl_flags);
             }
+            SpartanNet::CheckServerKey(cli, base_url); // our own server: always, and by its key
         }
 #endif
 

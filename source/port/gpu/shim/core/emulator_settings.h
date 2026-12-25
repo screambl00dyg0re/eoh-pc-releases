@@ -8,6 +8,10 @@
 
 u32 SpartanDisplayRefreshHz(); // spartanportgpu.cpp: primary display refresh rate, 60 when unknown
 
+namespace SpartanNet {
+std::string SecureWebServer(const std::string& server); // spartanport_channel.h; "" for a plain server
+}
+
 enum GpuReadbacksMode : int { Disabled, Relaxed, Precise };
 
 class EmulatorSettingsImpl {
@@ -83,9 +87,11 @@ public:
     // shadNet's HTTP side (profiles, invitations, game sessions), no trailing slash. By default the
     // same host as SPARTAN_ONLINE_SERVER on port 31315 (shadNet's WebApiPort): before 2026-12-14 it
     // was always 127.0.0.1, so only a player on the server's own PC reached it (inet-run5).
+    // A server whose key we know: https on its encrypted port.
     std::string GetShadNetWebApiServer() {
         const char* v = std::getenv("SPARTAN_ONLINE_WEBAPI");
-        std::string url = v && *v ? v : "http://" + ServerHost(GetShadNetServer()) + ":31315";
+        std::string url = v && *v ? v : SpartanNet::SecureWebServer(GetShadNetServer());
+        if (url.empty()) url = "http://" + ServerHost(GetShadNetServer()) + ":31315";
         while (!url.empty() && url.back() == '/') url.pop_back();
         return url;
     }

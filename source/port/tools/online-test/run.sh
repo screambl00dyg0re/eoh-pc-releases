@@ -21,11 +21,12 @@
 #                             gets up to 5 more minutes for each match; a fight that stands still for 60 s is a hang
 #   --a-probe PATH            copy A runs this copy of spartanport-probe.exe (with its DLLs), e.g. one a VPN
 #                             excludes by path (the internet match through Mullvad, 2026-12-14)
+#   --b-probe PATH            the same for copy B (e.g. a released version against a new build)
 #   --a-env "V=X ..." --b-env "V=X ..."   extra settings for copy A / B (e.g. SPARTAN_NET_TEST_VERSION=1,
 #                             SPARTAN_EOH_ONLINE_60_ONLY=1)
 #   --server ADDR             all copies sign in to this shadNet server (e.g. 161.35.189.165:31313, the
 #                             DigitalOcean one) instead of the local one
-#   --apart                   same-version matching: copy B says it has beta 5's online version (SPARTAN_NET_TEST_VERSION=1),
+#   --apart                   same-version matching: copy B says it has beta 6's online version (SPARTAN_NET_TEST_VERSION=2),
 #                             so it signs in with another matching ID; A hosts, B tries Quick Match. PASS when B's
 #                             search finds no room, neither copy reaches character select, and (local server) the
 #                             server put them in different room pools
@@ -78,6 +79,16 @@
 #                             screen, get back to the online menu and its next screen opens, with no fault or hang.
 #                             stall, slow and loss: PASS as usual (the matches identical on both copies).
 #                             quit and drop also capture both windows 5 and 15 s into the trouble.
+#   --zip FILE                the check before a release: the finished zip, used as a player uses it. Unpacked fresh for each
+#                             copy; its own "Eyes of Heaven.exe" --play-online starts the game, with nothing of this build
+#                             folder on PATH and no server named by the test: the copies meet on the server its server.txt
+#                             names. Full fights, no simulated network and the zip's own first settings unless --fight, --net,
+#                             --a or --b say otherwise. PASS also needs: signed in to that server (encrypted when the
+#                             game has its key), and both launchers saw their game close without an error. Ends with a
+#                             picture of the zip's launcher (launcher.png). Beta 6 went out without server.txt because
+#                             every online test named the server itself (2026-12-25). Each verdict goes into
+#                             out/zip-checks.txt with the zip's SHA-256: publish_release.sh takes only a zip that passed
+#   --new-players             with --zip: two names the server has never seen (it keeps them; so not for every run)
 # (Always with rollback: the autopilot runs from the frame hook only rollback installs, so without it nothing moves.)
 # Start it from a plain Git Bash, not the MSYS2 build shell. Results: out/RUN/{A,B}/ (log.txt, prints, draws),
 # out/RUN/ap/ (autopilot steps and status), out/RUN/*.png (only when something failed).
@@ -86,8 +97,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 port=$(cd "$here/../.." && pwd)
 R=${1:?usage: run.sh RUN [options]}; shift
 A_FPS=60 B_FPS=60 C_FPS=60 D_FPS=60 MATCHES=2 BETWEEN=rematch FIGHT=20 NET=harsh LIMIT=900 A_ENV="" B_ENV="" C_ENV="" D_ENV=""
-REFUSE="" TROUBLE="" A_PROBE="" PLAYERS=2 DOUBLES="" LOOK="" SERVER="" APART="" REJECT="" INVITE="" INVITE_MAIN="" FRIENDS="" RELAY=""
-OFF_KIND="" BLOCKED="" SDROP=""
+REFUSE="" TROUBLE="" A_PROBE="" B_PROBE="" PLAYERS=2 DOUBLES="" LOOK="" SERVER="" APART="" REJECT="" INVITE="" INVITE_MAIN="" FRIENDS="" RELAY=""
+OFF_KIND="" BLOCKED="" SDROP="" ZIP="" NEW="" GIVEN=" $* "
 while [ $# -gt 0 ]; do
   case $1 in
     --a) A_FPS=$2; shift 2 ;; --b) B_FPS=$2; shift 2 ;; --c) C_FPS=$2; shift 2 ;; --d) D_FPS=$2; shift 2 ;;
@@ -98,10 +109,28 @@ while [ $# -gt 0 ]; do
     --players) PLAYERS=$2; shift 2 ;; --server) SERVER=$2; shift 2 ;; --doubles) DOUBLES=1; shift ;; --look) LOOK=1; shift ;;
     --apart) APART=1; shift ;; --invite) INVITE=1; shift ;; --invite-from-main) INVITE=1; INVITE_MAIN=1; shift ;; --friends) FRIENDS=1; shift ;; --relay) RELAY=1; shift ;; --reject) APART=1; REJECT=1; OFF_KIND=reject; shift ;;
     --taken) APART=1; REJECT=1; OFF_KIND=taken; shift ;; --wrong-password) APART=1; REJECT=1; OFF_KIND=password; shift ;;
-    --no-server) APART=1; REJECT=1; OFF_KIND=noserver; shift ;; --blocked) BLOCKED=1; shift ;; --server-drop) SDROP=$2; shift 2 ;; --refuse) REFUSE=A; shift ;; --refuse-both) REFUSE=AB; shift ;; --trouble) TROUBLE=$2; shift 2 ;; --a-probe) A_PROBE=$2; shift 2 ;;
+    --no-server) APART=1; REJECT=1; OFF_KIND=noserver; shift ;; --blocked) BLOCKED=1; shift ;; --server-drop) SDROP=$2; shift 2 ;; --refuse) REFUSE=A; shift ;; --refuse-both) REFUSE=AB; shift ;; --trouble) TROUBLE=$2; shift 2 ;; --a-probe) A_PROBE=$2; shift 2 ;; --b-probe) B_PROBE=$2; shift 2 ;;
+    --zip) ZIP=$2; shift 2 ;; --new-players) NEW=1; shift ;;
     *) echo "run.sh: unknown option $1"; exit 2 ;;
   esac
 done
+if [ -n "$ZIP" ]; then
+  [ "$PLAYERS" = 2 ] && [ -z "$DOUBLES$SERVER$A_PROBE$B_PROBE$REFUSE$TROUBLE$APART$INVITE$FRIENDS$RELAY$BLOCKED$SDROP" ] ||
+    { echo "run.sh: --zip is a plain two-copy test on the zip's own server"; exit 2; }
+  [ -f "$ZIP" ] || { echo "run.sh: --zip: no file $ZIP"; exit 2; }
+  case $GIVEN in *" --fight "*) ;; *) FIGHT=0 ;; esac
+  case $GIVEN in *" --net "*) ;; *) NET=clean ;; esac
+  case $GIVEN in *" --a "*) ;; *) A_FPS=own ;; esac
+  case $GIVEN in *" --b "*) ;; *) B_FPS=own ;; esac
+  zip_top=$(unzip -Z1 "$ZIP" | head -1 | cut -d/ -f1)
+  zip_server=$(unzip -p "$ZIP" "$zip_top/server.txt" 2>/dev/null | head -1 | tr -d '\r')
+  zip_sha=$(sha256sum < "$ZIP" | cut -c1-64)
+  echo "zip: $ZIP, SHA-256 $zip_sha, server.txt: ${zip_server:-MISSING}"
+  case $zip_server in
+    ""|SERVER-ADDRESS-HERE*|localhost*|127.*|10.*|192.168.*)
+      echo "VERDICT $R: FAIL - the zip's server.txt is '${zip_server:-missing}': nobody could play online with it"; exit 1 ;;
+  esac
+fi
 case $PLAYERS in 2) COPIES="A B" ;; 4) COPIES="A B C D"; DOUBLES=1 ;; *) echo "run.sh: --players 2|4"; exit 2 ;; esac
 LAST=${COPIES##* }   # the copy that joins last
 if [ "$PLAYERS" = 4 ] && [ -n "$REFUSE$APART" ]; then echo "run.sh: --refuse and --apart are two-copy tests"; exit 2; fi
@@ -132,7 +161,7 @@ if [ -n "$APART" ]; then
                 B_ENV="$B_ENV SPARTAN_ONLINE_NAME=EoH-PlayerA SPARTAN_ONLINE_ACCOUNT=$acc/wrong-account.ini" ;;
       noserver) B_ENV="$B_ENV SPARTAN_ONLINE_SERVER=127.0.0.1:31399" ;;
     esac
-  else B_ENV="$B_ENV SPARTAN_NET_TEST_VERSION=1"; fi
+  else B_ENV="$B_ENV SPARTAN_NET_TEST_VERSION=2"; fi
   MATCHES=1
 fi
 if [ -n "$BLOCKED$SDROP" ]; then   # --blocked: no direct path and no relay; --server-drop: the local server goes away
@@ -152,18 +181,33 @@ if [ -n "$TROUBLE" ]; then
   case $T_WHO in A) A_ENV="$A_ENV SPARTAN_NET_TEST_TROUBLE=$T_SPEC" ;; B) B_ENV="$B_ENV SPARTAN_NET_TEST_TROUBLE=$T_SPEC" ;;
     C) C_ENV="$C_ENV SPARTAN_NET_TEST_TROUBLE=$T_SPEC" ;; D) D_ENV="$D_ENV SPARTAN_NET_TEST_TROUBLE=$T_SPEC" ;; esac
 fi
-say() { echo "$(date +%T) +$((SECONDS))s $*"; }
+say() {
+  echo "$(date +%T) +$((SECONDS))s $*"
+  # what tools/check_release_zip.py reads before a release: which exact zip, how, and the verdict
+  if [ -n "$ZIP" ] && [[ $* == VERDICT* ]]; then
+    echo "$(date '+%F %T') zip=$zip_sha net=$NET size=$(grep -m1 -o 'draws at [0-9]*x[0-9]*' "$out/A/log.txt" 2>/dev/null | cut -d' ' -f3) $*" >> "$port/out/zip-checks.txt"
+  fi
+}
 case "${MSYSTEM:-}" in MINGW64|"") ;; *) echo "run.sh: start it from a plain Git Bash, not the $MSYSTEM build shell"; exit 2 ;; esac
 exe_w=$(cd "$port/out" && pwd -W)/spartanport-probe.exe
-a_exe_w=$exe_w
+a_exe_w=$exe_w b_exe_w=$exe_w   # full paths: the running copies are counted by them
 if [ -n "$A_PROBE" ]; then
   [ -f "$A_PROBE" ] || { echo "run.sh: --a-probe: no file $A_PROBE"; exit 2; }
-  a_exe_w=$(cygpath -w "$A_PROBE"); A_ENV="$A_ENV EOH_PROBE=$(cygpath -u "$A_PROBE")"
+  a_exe_w=$(cygpath -wa "$A_PROBE"); A_ENV="$A_ENV EOH_PROBE=$(cygpath -ua "$A_PROBE")"
 fi
-match="\$_.Path -eq '${exe_w//\//\\}' -or \$_.Path -eq '${a_exe_w//\//\\}'"
-ours() { powershell -NoProfile -Command "@(Get-Process spartanport-probe -ErrorAction SilentlyContinue | Where-Object { $match }).Count" | tr -d '\r'; }
+if [ -n "$B_PROBE" ]; then
+  [ -f "$B_PROBE" ] || { echo "run.sh: --b-probe: no file $B_PROBE"; exit 2; }
+  b_exe_w=$(cygpath -wa "$B_PROBE"); B_ENV="$B_ENV EOH_PROBE=$(cygpath -ua "$B_PROBE")"
+fi
+zip_dir_w=$(cd "$port/out" && pwd -W)/$R   # --zip: each copy's own folder, out/RUN/A/pc and out/RUN/B/pc
+[ -z "$ZIP" ] || { a_exe_w="$zip_dir_w/A/pc/$zip_top/bin/Eyes of Heaven Game.exe"; b_exe_w="$zip_dir_w/B/pc/$zip_top/bin/Eyes of Heaven Game.exe"; }
+declare -A EXE=([A]=${a_exe_w//\//\\} [B]=${b_exe_w//\//\\} [C]=${exe_w//\//\\} [D]=${exe_w//\//\\}) LOG=()
+for c in A B C D; do LOG[$c]=$port/out/eoh-online-$c/last-run.txt; [ -z "$ZIP" ] || LOG[$c]=$port/out/$R/$c/pc/$zip_top/user/last-run.txt; done
+match="\$_.Path -eq '${EXE[A]}' -or \$_.Path -eq '${EXE[B]}' -or \$_.Path -eq '${EXE[C]}'"
+ours() { powershell -NoProfile -Command "@(Get-Process spartanport-probe,'Eyes of Heaven Game' -ErrorAction SilentlyContinue | Where-Object { $match }).Count" | tr -d '\r'; }
 [ "$(ours)" = 0 ] || { echo "run.sh: copies of this build are already running; close them first"; exit 2; }
-if [ -n "$SERVER" ]; then
+if [ -n "$ZIP" ]; then :   # the server is the zip's business
+elif [ -n "$SERVER" ]; then
   A_ENV="$A_ENV SPARTAN_ONLINE_SERVER=$SERVER"; B_ENV="$B_ENV SPARTAN_ONLINE_SERVER=$SERVER"
   C_ENV="$C_ENV SPARTAN_ONLINE_SERVER=$SERVER"; D_ENV="$D_ENV SPARTAN_ONLINE_SERVER=$SERVER"
 else
@@ -358,7 +402,25 @@ case $NET in
   [0-9]*:[0-9]*) netargs="--delay ${NET%%:*} --jitter ${NET##*:}" ;;
   *) echo "run.sh: --net harsh|normal|clean|DELAY:JITTER"; exit 2 ;;
 esac
+start_zip() {   # A|B FPS STILL REWIND ENV: the zip's launcher, as a player's Play Online
+  local c=$1 v names=() set=()
+  local pc=$out/$c/pc/$zip_top
+  while read -r v; do names+=(-u "$v"); done < <(compgen -e | grep '^SPARTAN_\|^EOH_')   # nothing of this shell gets in
+  [ "$2" = own ] || set+=("SPARTAN_EOH_FRAME_INTERVAL=$([ "$2" = 60 ] && echo 1 || echo 2)")
+  [ "$FIGHT" = 0 ] || set+=("SPARTAN_NET_TEST_FIGHT=$FIGHT")
+  case $NET in
+    harsh) set+=(SPARTAN_NET_SIM_DELAY_MS=40 SPARTAN_NET_SIM_JITTER_MS=15 SPARTAN_NET_SIM_LOSS_PERCENT=1
+                 SPARTAN_NET_TEST_DEPTH=8 SPARTAN_NET_TEST_GAUGE=300 "SPARTAN_NET_TEST_STILL=$3" "SPARTAN_NET_TEST_REWIND=$4") ;;
+    normal) set+=(SPARTAN_NET_SIM_DELAY_MS=40 SPARTAN_NET_SIM_JITTER_MS=15) ;;
+    *:*) set+=("SPARTAN_NET_SIM_DELAY_MS=${NET%%:*}" "SPARTAN_NET_SIM_JITTER_MS=${NET##*:}") ;;
+  esac
+  # PATH: Windows only, so a DLL missing in the zip is missing here too
+  ( cd "$pc" && env "${names[@]}" PATH=/c/Windows/System32:/c/Windows "SPARTAN_AUTOPILOT=$out_w/ap/$c.txt" "SPARTAN_AUTOPILOT_DIR=$out_w/ap" \
+      SPARTAN_AUTOPILOT_NAME=$c SPARTAN_EOH_SCENE_LOG=1 "${set[@]}" $5 "$pc/Eyes of Heaven.exe" --play-online --game "$zip_game" \
+      > "$out/$c/console.txt" 2>&1; echo "launcher exit code $?" >> "$out/$c/console.txt" ) &
+}
 start_copy() {   # A|B|C|D FPS STILL REWIND ENV
+  [ -z "$ZIP" ] || { start_zip "$@"; return; }
   local c=$1 fi=2; [ "$2" = 60 ] && fi=1
   local tests=""
   [ "$NET" = harsh ] && tests="SPARTAN_NET_TEST_DEPTH=8 SPARTAN_NET_TEST_GAUGE=300 SPARTAN_NET_TEST_STILL=$3 SPARTAN_NET_TEST_REWIND=$4"
@@ -369,6 +431,22 @@ start_copy() {   # A|B|C|D FPS STILL REWIND ENV
       SPARTAN_NET_PRINTS="$out_w/$c/prints.txt" SPARTAN_NET_DRAWS="$out_w/$c/draws.txt" SPARTAN_NET_INPUTS="$out_w/$c/inputs.txt" \
       $tests $5 bash run-eoh-online.sh "$c" --rollback $netargs > "$out/$c/console.txt" 2>&1 ) &
 }
+zip_game=$(cygpath -w "${EOH_GAME_DIR:-/c/eoh-pc/game/CUSA04909}") zip_names=$port/out/zip-check-players
+if [ -n "$ZIP" ]; then   # two fresh installs: only saves (so there are no first-visit tips) and an online name are put in
+  # A save that has been online: on a save's first visit the game shows its licence agreement, which no script accepts
+  # here, and stays there (zip2, 2026-12-25).
+  saves=${EOH_ONLINE_SAVES_FROM:-$port/out/eoh-online-A-user}; [ -d "$saves/savedata" ] || saves=/d/eoh-pc-online/port/out/eoh-online-A-user
+  [ -d "$saves/savedata" ] || { echo "run.sh: --zip: no savedata in $saves (EOH_ONLINE_SAVES_FROM)"; exit 2; }
+  mkdir -p "$zip_names"; id=$((RANDOM%9000+1000))
+  for c in A B; do
+    mkdir -p "$out/$c/pc"; unzip -q "$ZIP" -d "$out/$c/pc" || { echo "VERDICT $R: FAIL - the zip can't be unpacked"; exit 1; }
+    user=$out/$c/pc/$zip_top/user
+    [ -e "$user" ] && { echo "VERDICT $R: FAIL - the zip holds a user folder"; exit 1; }
+    mkdir -p "$user"; cp -r "$saves/savedata" "$user/"
+    if [ -n "$NEW" ]; then printf 'EoHnew%s%s\r\n' "$id" "$c" > "$user/online-name.txt"
+    else printf 'EoHcheck%s\r\n' "$c" > "$user/online-name.txt"; [ -f "$zip_names/$c.ini" ] && cp "$zip_names/$c.ini" "$user/online.ini"; fi
+  done
+fi
 free=$(powershell -NoProfile -Command "[math]::Round((Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory/1MB,1)" | tr -d '\r')
 echo "free commit memory at start: ${free} GB" > "$out/memory.txt"
 rates="A at $A_FPS FPS, B at $B_FPS"; [ "$PLAYERS" = 4 ] && rates="$rates, C at $C_FPS, D at $D_FPS"
@@ -388,8 +466,8 @@ shot=0
 
 verdict=""; checked=$SECONDS
 moved=$SECONDS moved_to="" longer="" unfinished=""   # when a copy last got further (a new step, or its fight's frame reports)
-idx() { case $1 in A) echo 0 ;; B) echo 1 ;; C) echo 2 ;; D) echo 3 ;; esac; }   # winshot.ps1: copies in start order
-declare -A st=() last=()
+idx() { local i=0 x; for x in $COPIES; do [ $x = "$1" ] && break; [ "${EXE[$x]}" = "${EXE[$1]}" ] && i=$((i+1)); done; echo $i; }   # winshot.ps1: copies of one program in start order
+declare -A st=() last=() talks=()
 declare -A fought=() fight_over=() shot_at=(); t_trouble=""   # --trouble: when it started and when each copy's fight ended (s)
 while :; do
   failed="" alldone=1 nostatus=""
@@ -411,7 +489,7 @@ while :; do
       sd_shot=1
       for c in A B; do
         png=$(cd "$out" && pwd -W)/server-lost-$c.png
-        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${exe_w//\//\\}" "$(idx $c)" "$png" >/dev/null 2>&1
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${EXE[$c]}" "$(idx $c)" "$png" >/dev/null 2>&1
         say "screen captured 3 s after the stop: $png"
       done
     fi
@@ -421,11 +499,11 @@ while :; do
       say "server-drop: the local shadNet server is started again"
     fi
     if [ -n "${sd_start:-}" ] && [ -z "${sd_back:-}" ] &&
-       grep -q "^Online: \[info\] Back online" "$port/out/eoh-online-A/last-run.txt" 2>/dev/null; then
+       grep -q "^Online: \[info\] Back online" "${LOG[A]}" 2>/dev/null; then
       sd_back=$SECONDS
       for c in A B; do
         png=$(cd "$out" && pwd -W)/server-back-$c.png
-        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${exe_w//\//\\}" "$(idx $c)" "$png" >/dev/null 2>&1
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${EXE[$c]}" "$(idx $c)" "$png" >/dev/null 2>&1
         say "screen captured at A's \"Back online\" ($((sd_back-sd_stop)) s after the stop): $png"
       done
     fi
@@ -437,13 +515,13 @@ while :; do
     [ -e "$f" ] || continue
     shot=$((shot+1)); rm -f "$f"
     png=$(cd "$out" && pwd -W)/screen-$shot-${f##*-}.png
-    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${exe_w//\//\\}" "$(idx "${f##*-}")" "$png" >/dev/null 2>&1
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${EXE[${f##*-}]}" "$(idx "${f##*-}")" "$png" >/dev/null 2>&1
     say "screen captured: $png"
   done
   if [ -n "$TROUBLE" ]; then
     # (only once WHO is in its fight: before that its live log can still be the last run's)
     if [ -z "$t_trouble" ] && [ -n "${fought[$T_WHO]:-}" ] && { [[ "${st[$T_WHO]}" == "DONE quit"* ]] ||
-        tail -c 400000 "$port/out/eoh-online-$T_WHO/last-run.txt" 2>/dev/null | grep -q "^Online test: fight frame [0-9]* at [0-9]* ms:"; }; then
+        tail -c 400000 "${LOG[$T_WHO]}" 2>/dev/null | grep -q "^Online test: fight frame [0-9]* at [0-9]* ms:"; }; then
       t_trouble=$SECONDS; say "copy $T_WHO: the trouble starts ($T_SPEC)"
       [ "$T_KIND" = unplug ] && echo "$T_WHO" > "$ap/unplug-now"
     fi
@@ -461,7 +539,7 @@ while :; do
           [ "$T_KIND" = quit ] && [ $c = "$T_WHO" ] && continue
           [ -n "${fight_over[$c]:-}" ] && continue
           png=$(cd "$out" && pwd -W)/trouble-${at}s-$c.png
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${exe_w//\//\\}" "$(idx $c)" "$png" >/dev/null 2>&1
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${EXE[$c]}" "$(idx $c)" "$png" >/dev/null 2>&1
           say "screen captured ${at} s into the trouble: $png"
         done
       done
@@ -479,13 +557,18 @@ while :; do
     checked=$SECONDS
     want=$PLAYERS   # --trouble quit: the quitting copy closes itself once its autopilot says "DONE quit"
     [ "$T_KIND" = quit ] && [[ "${st[$T_WHO]}" == "DONE quit"* ]] && want=$((PLAYERS-1))
+    if [ -n "$ZIP" ]; then   # which server the running games really talk to
+      for c in A B; do
+        [ -n "${talks[$c]:-}" ] || talks[$c]=$(powershell -NoProfile -Command "\$p=Get-Process 'Eyes of Heaven Game' -ErrorAction SilentlyContinue | Where-Object { \$_.Path -eq '${EXE[$c]}' }; if (\$p) { (Get-NetTCPConnection -OwningProcess \$p.Id -State Established -ErrorAction SilentlyContinue | Where-Object RemoteAddress -eq '${zip_server%:*}').RemotePort }" | tr -d '\r' | tr '\n' ' ')
+      done
+    fi
     [ "$(ours)" -lt $want ] && { verdict="a copy closed by itself"; break; }
   fi
   started_by=$((90+30*(PLAYERS-2)))   # rb-run82: no status after 90 s (four copies: 150) = no autopilot
   [ "$SECONDS" -ge "$started_by" ] && [ -n "$nostatus" ] &&
     { verdict="the autopilot never started on copy $nostatus (no status after $started_by s)"; break; }
   if [ $((SECONDS%5)) = 0 ]; then
-    at=""; for c in $COPIES; do at="$at|${st[$c]}|$(grep -c '^Online fight: frame' "$out/$c/log.txt" 2>/dev/null)"; done
+    at=""; for c in $COPIES; do at="$at|${st[$c]}|$(grep -c '^Online fight: frame' "${LOG[$c]}" 2>/dev/null)"; done   # the live log: out/RUN/c/log.txt comes after the run
     [ "$at" != "$moved_to" ] && { moved_to=$at; moved=$SECONDS; }
   fi
   still=$((SECONDS-moved))
@@ -500,6 +583,9 @@ while :; do
   sleep 1
 done
 [ -n "$verdict" ] && sleep 2   # the failed copy's one screenshot
+if [ -n "$verdict$ZIP" ]; then   # and what each player sees at the end
+  for c in $COPIES; do powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${EXE[$c]}" "$(idx $c)" "$out_w/end-$c.png"; done
+fi
 if [ -n "${sd_stop:-}" ] && [ -z "${sd_start:-}" ]; then   # --server-drop ended early: the server must come back
   powershell -NoProfile -Command "Start-Process -FilePath 'D:\eoh-online-server\shadnet\shadnet.exe' -WorkingDirectory 'D:\eoh-online-server\shadnet' -WindowStyle Hidden" >/dev/null 2>&1
   say "server-drop: the local shadNet server is started again (the run ended early)"
@@ -510,9 +596,42 @@ if [ "$T_KIND" = unplug ]; then  # clumsy always closes at the end
   for i in $(seq 1 20); do [ -e "$ap/unplug-stopped" ] && break; sleep 0.5; done
   say "unplug: $(cat "$ap/unplug-stopped" 2>/dev/null | tr -d '\r' || echo 'NO STOP NOTE: check that clumsy is closed')"
 fi
-powershell -NoProfile -Command "\$p=@(Get-Process spartanport-probe -ErrorAction SilentlyContinue | Where-Object { $match }); \$p | ForEach-Object { \$_.CloseMainWindow() | Out-Null }; foreach (\$i in 1..10) { if (-not (\$p | Where-Object { -not \$_.HasExited })) { break }; Start-Sleep -Milliseconds 500; \$p | ForEach-Object { \$_.Refresh() } }; \$p | Where-Object { -not \$_.HasExited } | Stop-Process -Force" >/dev/null 2>&1
-for c in $COPIES; do cp "$port/out/eoh-online-$c/last-run.txt" "$out/$c/log.txt" 2>/dev/null; done
+powershell -NoProfile -Command "\$p=@(Get-Process spartanport-probe,'Eyes of Heaven Game' -ErrorAction SilentlyContinue | Where-Object { $match }); \$p | ForEach-Object { \$_.CloseMainWindow() | Out-Null }; foreach (\$i in 1..10) { if (-not (\$p | Where-Object { -not \$_.HasExited })) { break }; Start-Sleep -Milliseconds 500; \$p | ForEach-Object { \$_.Refresh() } }; \$p | Where-Object { -not \$_.HasExited } | Stop-Process -Force" >/dev/null 2>&1
+for c in $COPIES; do cp "${LOG[$c]}" "$out/$c/log.txt" 2>/dev/null; done
 say "copies closed"
+zip_bad=""
+if [ -n "$ZIP" ]; then
+  sleep 2; secure=$(grep -F "{\"${zip_server%:*}\", " "$port/gpu/netshim/spartanport_server_keys.h" | cut -d'"' -f4 | cut -d: -f1)
+  for c in A B; do
+    pc=$out/$c/pc/$zip_top
+    cp "$pc/user/fight-prints.txt" "$out/$c/prints.txt" 2>/dev/null
+    [ -n "$NEW" ] || cp "$pc/user/online.ini" "$zip_names/$c.ini" 2>/dev/null
+    # The line can be torn apart by another thread's (fix4busy60, fix2busy60). Then the connection seen to that address counts.
+    if ! grep -qF "Online: server $zip_server, player " "$out/$c/log.txt"; then
+      if [ -z "${talks[$c]:-}" ] || grep -qE "Online: server [^ ]+, player " "$out/$c/log.txt"; then zip_bad="$zip_bad copy $c did not use the zip's server;"
+      else say "copy $c: its server line is torn in the log; its connection to $zip_server was seen"; fi
+    fi
+    grep -q "Scene+: [0-9]* ccSceneNetworkMenu" "$out/$c/log.txt" || zip_bad="$zip_bad copy $c never reached the online menu;"
+    grep -q "Online: \[online off\]" "$out/$c/log.txt" && zip_bad="$zip_bad copy $c: $(grep -m1 -o 'Online: \[online off\].*' "$out/$c/log.txt");"
+    other=$(tr -d '\r\n' < "$out/$([ $c = A ] && echo B || echo A)/pc/$zip_top/user/online-name.txt")   # met over the server
+    grep -q "Online: .*$other answered" "$out/$c/log.txt" || zip_bad="$zip_bad copy $c never met $other;"
+    [ -z "$secure" ] || [[ " ${talks[$c]:-}" == *" $secure "* ]] || zip_bad="$zip_bad copy $c's encrypted connection (port $secure) was not seen (ports: ${talks[$c]:-none});"
+    f=$(grep -c '^Fault\|^STOP' "$out/$c/log.txt"); [ "$f" = 0 ] || zip_bad="$zip_bad copy $c had $f faults;"
+    grep -q "launcher exit code 0" "$out/$c/console.txt" || zip_bad="$zip_bad copy $c's launcher did not end well ($(tail -1 "$out/$c/console.txt" 2>/dev/null));"
+    say "zip copy $c: $(grep -m1 -o 'Online: server .*, account' "$out/$c/log.txt"); ports on the server: ${talks[$c]:-none}; $(tail -1 "$out/$c/console.txt" 2>/dev/null)"
+  done
+  # a launcher still open shows its player an error: picture, then close
+  left="Get-Process 'Eyes of Heaven' -ErrorAction SilentlyContinue | Where-Object { \$_.Path -like '${zip_dir_w//\//\\}\\*' }"
+  for c in A B; do
+    l="${zip_dir_w//\//\\}\\$c\\pc\\$zip_top\\Eyes of Heaven.exe"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "$l" 0 "$out_w/launcher-error-$c.png" | grep -q saved && zip_bad="$zip_bad copy $c's launcher shows an error (launcher-error-$c.png);"
+  done
+  powershell -NoProfile -Command "$left | Stop-Process -Force" >/dev/null 2>&1
+  # the zip's launcher as the player sees it next time: it should say the server is online
+  ( cd "$out/A/pc/$zip_top" && env -u SPARTAN_ONLINE_SERVER PATH=/c/Windows/System32:/c/Windows "./Eyes of Heaven.exe" --window >/dev/null 2>&1 ) & sleep 9
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$(cd "$here" && pwd -W)/winshot.ps1" "${zip_dir_w//\//\\}\\A\\pc\\$zip_top\\Eyes of Heaven.exe" 0 "$out_w/launcher.png"
+  powershell -NoProfile -Command "$left | Stop-Process -Force" >/dev/null 2>&1
+fi
 
 cd "$port/out"
 if ls "$R"/?/shots/*.raw >/dev/null 2>&1; then py -3 -I "$here/shots.py" "$out_w" $COPIES; fi
@@ -524,7 +643,7 @@ done
 matched="" printed=1
 for c in $COPIES; do [ -s "$R/$c/prints.txt" ] || printed=""; done
 if [ -n "$printed" ]; then   # every other copy's matches against A's (one line per round and copy)
-  rc=$(py -3 -I "$here/roundcmp.py" "$R" $COPIES 2>&1); dc=$(py -3 -I "$here/drawcmp.py" "$R" $COPIES 2>&1)
+  rc=$(py -3 -I "$here/roundcmp.py" "$R" $COPIES 2>&1); dc=""; [ -n "$ZIP" ] || dc=$(py -3 -I "$here/drawcmp.py" "$R" $COPIES 2>&1)
   echo "$rc"; echo "$dc" | grep -v "^$" | head -$((8*(PLAYERS-1)))
   rounds=$(echo "$rc" | grep -c "first differences none"); bad=$(echo "$rc" | grep -c "first differences {")
   drawbad=$(echo "$dc" | grep -c "[1-9][0-9]* frames with different draws")
@@ -649,9 +768,11 @@ elif [ -n "$INVITE" ] && ! { grep -q "^Runtime: InvitationDialog: the list shows
 elif [ -n "$RELAY" ] && ! { grep -q "relay: first packet from EoH-PlayerB came through the relay" "$R/A/log.txt" &&
                             grep -q "relay: first packet from EoH-PlayerA came through the relay" "$R/B/log.txt"; }; then
   say "VERDICT $R: FAIL - ${verdict:+$verdict; }the relay did not carry the match: A got $(grep -c 'relay: first packet from' "$R/A/log.txt"), B got $(grep -c 'relay: first packet from' "$R/B/log.txt") relayed peers${matched:+ ($matched)}"
+elif [ -n "$zip_bad" ]; then
+  say "VERDICT $R: FAIL -${verdict:+ $verdict;}$zip_bad${matched:+ ($matched)}"
 elif [ -z "$verdict" ] && [ -n "$matched" ] && [ "${bad:-1}" = 0 ] && [ "${drawbad:-1}" = 0 ] &&
      [ "${rounds:-0}" -ge $((MATCHES*(PLAYERS-1))) ]; then
-  say "VERDICT $R: PASS - $PLAYERS players, $MATCHES matches, $matched$([ "$PLAYERS" = 4 ] && echo " (each of B, C, D against A)")$([ -n "$RELAY" ] && echo "; all through the relay")"
+  say "VERDICT $R: PASS - $PLAYERS players, $MATCHES matches, $matched$([ "$PLAYERS" = 4 ] && echo " (each of B, C, D against A)")$([ -n "$RELAY" ] && echo "; all through the relay")$([ -n "$ZIP" ] && echo "; the finished zip, started by its own launcher, on $zip_server")"
 elif [ -n "$unfinished" ] && [ "${bad:-1}" = 0 ] && [ "${drawbad:-1}" = 0 ] && ! grep -q '^Fault\|^STOP' "$R"/?/log.txt; then
   say "VERDICT $R: NOT FINISHED (no fault found, not a failure) - $verdict${matched:+ ($matched)}"
 else

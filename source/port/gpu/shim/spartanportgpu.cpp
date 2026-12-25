@@ -92,6 +92,7 @@ public:
         info.title = config.title ? config.title : "";
         info.sdk_ver = config.sdk_version;
         info.psf_attributes.raw = config.psf_attributes;
+        info.game_folder = config.game_dir ? config.game_dir : "";
     }
     static void FillElfInfoIfUnset(const SpartanGpuConfig& config) {
         if (!Common::ElfInfo::Instance().initialized) FillElfInfo(config);
@@ -446,7 +447,8 @@ extern "C" void spartanport_qte_status(int supported) {
 }
 
 extern "C" void spartanportgpu_mouse_pause_key(void) {
-    Frontend::ToggleMousePause();
+    // The touchpad is an attack in Eyes of Heaven, and its menus have no mouse pointer: the mouse stays.
+    if (SpartanSettings::Get().eoh_60fps_applied.load() < 0) Frontend::ToggleMousePause();
 }
 
 extern "C" int spartanportgpu_overlay_captures_input(void) {

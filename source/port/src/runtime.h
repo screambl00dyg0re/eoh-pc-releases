@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "eoh_photo.h"
+#include "eoh_buttons.h"
 #ifdef _WIN32
 #include "compat_win.h"
 /* No signals on Windows: the exception handler resumes the thread in spartanport_longjmp
@@ -111,13 +112,19 @@ uintptr_t runtime_audio_resolve(const char *name);
 void runtime_audio_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 /* The in-game autopilot (src/probe.c, SPARTAN_AUTOPILOT): a button's bit by its SPARTAN_PAD_FILE name (0 if unknown),
- * and the buttons / sticks (0..255, -1 untouched; NULL for none) held on every pad read until changed. */
-uint32_t runtime_pad_button(const char *name);
-void runtime_pad_autopilot(uint32_t buttons, const int stick[4]);
+ * and the buttons / sticks (0..255, -1 untouched; NULL for none) held on every pad read until changed. The upper half
+ * of the bits are the actions (skill_1 ...), pressed as if their key were. runtime_pad_mouse: the mouse moved, pixels. */
+uint64_t runtime_pad_button(const char *name);
+void runtime_pad_autopilot(uint64_t buttons, const int stick[4]);
+void runtime_pad_mouse(int x, int y);
 /* Photo Mode (src/probe.c eoh_photo_frame): what the sticks, keys and mouse ask of the free camera since the last call,
  * read past the neutral input the game gets meanwhile. fresh: forget the mouse's way so far. */
 void runtime_pad_photo(EohPhotoInput *in, int fresh);
+/* What the player held in the last read, for the button display (eoh_buttons.h): a look, nothing changes. */
+void runtime_pad_held(EohHeld *held);
 void runtime_pad_report(void);
+/* The player's own free camera ran one update, turning this many degrees at full stick (src/probe.c). */
+void runtime_pad_camera(float side, float up);
 /* 60 FPS menus and cutscenes (probe.c, gated half-rate tasks): on the first pad read of each game
  * frame (the frame parity byte changed), *mode becomes 2 while *battle is set (everything runs every
  * frame), else it alternates 1 (menus and cutscenes run this frame) and 0 (they skip it). On 0
@@ -190,6 +197,7 @@ int runtime_sound_again(uint32_t call, uint64_t key, RuntimeSoundResult *result)
 void runtime_sound_called(uint32_t call, uint64_t key, const RuntimeSoundResult *result);
 int runtime_r2_hidden(void);            /* 1 in a replayed frame: no sound, no drawing */
 int runtime_r2_undrawn(void);   /* and its picture is not prepared either */
+extern void (*runtime_flag_woken_hook)(void);            /* tests: a thread woke from one of the game's flags; NULL: none */
 extern int (*runtime_flag_wait_hook)(uint64_t id);      /* returning 1 skips the game's event flag wait; NULL: none */
 int32_t runtime_eventflag_wait(uint64_t id, uint64_t bits, uint32_t mode);
 extern int runtime_keep_locks;          /* destroyed mutexes and conditions stay usable */
@@ -197,13 +205,14 @@ extern int runtime_keep_locks;          /* destroyed mutexes and conditions stay
 extern int runtime_file_reading, runtime_file_hold;
 /* Offset of a guest code address in the image, or 0 (runtime_thread.c). */
 uint32_t runtime_guest_code_offset(uint64_t value);
+int runtime_r2_asleep(void);            /* how many drawing threads sleep when a frame is done (tests) */
 void *runtime_sound_alloc(size_t size); /* zeroed; outside everything a rewind puts back */
 void runtime_sound_free(void *p);
 /* The undo log behind R2's fast mode (src/runtime_undo.c). Counts are pages, -1: failed. */
 enum { UNDO_SAVES=12 };
 typedef struct { unsigned char *live; size_t size; int watched; uint64_t made; } UndoRange;
 int runtime_undo_start(const UndoRange *ranges, int count);
-long runtime_undo_ignore_changes(void);
+long runtime_undo_changed(void);         /* only looks */
 long runtime_undo_save(void);
 long runtime_undo_rewind(unsigned saves);
 /* Counts guest mappings made and removed: the undo log cannot rewind past one. */

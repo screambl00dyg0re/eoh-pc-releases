@@ -291,7 +291,7 @@ private:
     std::mutex display_mutex;
 
     u32 width = 0, height = 0, out_width = 0, out_height = 0;
-    VideoCore::UniqueImage before_image; ///< upscaling: the scene image DLSS read (render size)
+    VideoCore::UniqueImage before_image; ///< upscaling: DLSS's scene shrunk to the render size
     vk::UniqueImageView before_view;
     VideoCore::UniqueImage output_image;
     VideoCore::UniqueImage motion_image;

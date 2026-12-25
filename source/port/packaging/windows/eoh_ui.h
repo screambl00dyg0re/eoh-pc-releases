@@ -20,7 +20,7 @@ enum {
     EOH_ACT_CLOSE, EOH_ACT_NAME_SAVE, EOH_ACT_ONLINE_ANYWAY, EOH_ACT_WEB_ISSUES, EOH_ACT_README, EOH_ACT_SAFER,
     EOH_ACT_SHOTS, EOH_ACT_SAVES, EOH_ACT_SAVE_PICK /* number */, EOH_ACT_RESTORE,
     EOH_ACT_BRING /* a save from shadPS4 */, EOH_ACT_BRING_PICK, EOH_ACT_BRING_USE, EOH_ACT_BRING_PLAY,
-    EOH_ACT_UPDATE_NOW, EOH_ACT_UPDATE_SWAP, EOH_ACT_WEB_RELEASES
+    EOH_ACT_UPDATE_NOW, EOH_ACT_UPDATE_SWAP, EOH_ACT_WEB_RELEASES, EOH_ACT_THEME
 };
 
 typedef struct { char label[40]; int action; } EohButton;
@@ -41,9 +41,9 @@ typedef struct {
     char played[40], played_time[48]; /* the last time, and the time in all */
     int trophies, trophy_total;
     char trophy_next[176];        /* what to do for the next one */
-    const void *trophy_picture;   /* its PNG from the player's game, or NULL; a new address for a new picture */
-    unsigned trophy_bytes;
-    char news[96];                /* what is new in this version */
+    char news[96];                /* what is new in this version, in a word or two */
+    int theme;                    /* 0: the eight JoJos, 1: DIO */
+    int tab;                      /* the one marked at home, from the left; the window moves it */
     /* Game files */
     int item[4];                  /* EOH_DOT_*: NONE while nothing was checked */
     char folder[1024];            /* the folder being used, or "" */

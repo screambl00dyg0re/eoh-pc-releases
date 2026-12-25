@@ -1,7 +1,7 @@
 # tools/online-test/unplug.ps1 AP_DIR: the "internet dies" test of run.sh --trouble WHO:unplug:S.
 # run.sh starts it once with admin rights (one Windows "Yes" at the start of the run). It waits, then cuts copy WHO's
 # whole connection with clumsy (C:\eoh-pc\tools\clumsy, WinDivert): its game traffic (UDP port 3658 for A, 3659 for B)
-# AND its link to the shadNet server (its TCP connections to port 31313), both ways. SPARTAN_NET_TEST_TROUBLE drop
+# AND its link to the shadNet server (its TCP connections to port 31313, encrypted 31317), both ways. SPARTAN_NET_TEST_TROUBLE drop
 # only cuts the game traffic; this one is what a player whose internet goes away looks like.
 #   AP_DIR\unplug-ready      written at start (admin rights given)
 #   AP_DIR\unplug-now        run.sh: cut now (the trouble line came at fight second S); the file holds A or B
@@ -25,7 +25,7 @@ try {
     $udp = if ($who -eq 'A') { 3658 } else { 3659 }
     $owner = (Get-NetUDPEndpoint -LocalPort $udp -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess
     $ports = @()
-    if ($owner) { $ports = @(Get-NetTCPConnection -OwningProcess $owner -RemotePort 31313 -ErrorAction SilentlyContinue | ForEach-Object { $_.LocalPort }) }
+    if ($owner) { $ports = @(Get-NetTCPConnection -OwningProcess $owner -RemotePort 31313, 31317 -ErrorAction SilentlyContinue | ForEach-Object { $_.LocalPort }) }
     $parts = @("udp.SrcPort == $udp", "udp.DstPort == $udp")
     foreach ($p in $ports) { $parts += "tcp.SrcPort == $p"; $parts += "tcp.DstPort == $p" }
     # loopback (both copies on this PC): every packet passes as 'outbound' and is only caught with it (clumsy main.c)

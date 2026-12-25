@@ -3165,8 +3165,10 @@ static void eoh_mode_frame(void) {
  * rematches (2); the online menu, mode select and title end it (0). EOH_NET_VERSION goes up with any change that
  * makes a fight run differently from the build before, so two different builds can tell (phase 3 refuses them).
  * 2 (beta 6, 2026-12-22): fights run the same as in beta 5, but the owner wants everyone online on the safer version,
- * so version 1 no longer meets this one. */
-enum { EOH_HELLO_FORMAT=1, EOH_NET_VERSION=2, EOH_HELLO_SIZE=24 };
+ * so version 1 no longer meets this one.
+ * 3 (beta 7, 2026-12-25): fights run the same as in beta 6, but beta 6 can crash at a fight's start (its guess at the
+ * sound's memory, runtime_r2.c), which would end the other player's match too (owner: yes). */
+enum { EOH_HELLO_FORMAT=1, EOH_NET_VERSION=3, EOH_HELLO_SIZE=24 };
 static int eoh_mode_setting=60;     /* the frame rate this copy was launched at */
 static int eoh_mode_room_low;       /* hello byte 22: the lowest launch rate of this copy and the players it hears, 0 none */
 static int eoh_mode_room_state;     /* 0 not in an online room, 1 deciding (character select), 2 kept for the matches */
@@ -5341,28 +5343,45 @@ static void eoh_explore_step_install(uint64_t size) {
 }
 /* Story exploration camera at 60 FPS (Ghidra 2026-12-16, D:/EoH recomp/exploration-60fps-2026-12-16-fix.md): the free
  * camera's stick handler (ccCameraOperatorDuelFree, vtable 0x1ea7400 slot 0x80, FUN_007e0910) turns the camera by
- * stick * 3.0 sideways (float 0x15e2498, read at 0x7e099c and 0x7e0a6d) and stick * 5.0 up and down (float 0x15e249c,
- * read at 0x7e09f1 and 0x7e0ae0) on every update, without reading the frame rate, so at 60 FPS it turned twice as fast
+ * stick * 3.0 degrees up and down (float 0x15e2498, read at 0x7e099c and 0x7e0a6d; +0x208, kept in -17..60) and stick *
+ * 5.0 sideways (float 0x15e249c, read at 0x7e09f1 and 0x7e0ae0; +0x20c, wraps at 180) on every update, without reading the frame rate, so at 60 FPS it turned twice as fast
  * (measured: explore-test c30 / c60). Those four multiplies read two floats of ours instead, set on every call of the
  * handler: the game's 3.0 and 5.0, or half of them during exploration at 60 FPS (as eoh_explore_now: no fight, no
- * cutscene). Only this handler reads those floats (Ghidra xrefs). */
+ * cutscene). Only this handler reads those floats (Ghidra xrefs).
+ * At any frame rate the hook also tells the mouse camera (runtime_pad.c) that this player's own free camera is running
+ * and how far it turns; +0x274 is the player the camera belongs to. That changes nothing in the fight. Test:
+ * SPARTAN_EOH_CAM_LOG=1 prints every update of the angles. */
 typedef ABI void (*EohCamStick)(uint64_t self, uint64_t pad);
 static EohCamStick eoh_cam_stick_original;
-static volatile float *eoh_cam_turn;   /* [0] sideways, [1] up and down */
+static volatile float *eoh_cam_turn;   /* [0] up and down, [1] sideways */
+static int eoh_cam_half;               /* 60 FPS: half the turn per update during exploration */
+/* The player this PC controls: the network object's own number (+0x40) in an online fight (+0x68), else the first. */
+static int eoh_own_player(void) {
+    const uint64_t sync=*(const uint64_t *)(image+0x20b0c88);   /* NET_SYNC */
+    if (!sync || !*(const int32_t *)(uintptr_t)(sync+0x68)) return 0;
+    return *(const int8_t *)(uintptr_t)(sync+0x40);
+}
 static ABI void eoh_cam_stick(uint64_t self, uint64_t pad) {
-    const float k=eoh_explore_now() ? 0.5f : 1.0f;
+    static int log=-1;
+    const float k=eoh_cam_half && eoh_explore_now() ? 0.5f : 1.0f;
     eoh_cam_turn[0]=3.0f*k; eoh_cam_turn[1]=5.0f*k;
+    const int player=*(const int32_t *)(uintptr_t)(self+0x274), own=eoh_own_player();
+    /* Not in a replayed frame: the fight may have been in the free camera then and be locked on now. */
+    if (player==own && !runtime_r2_hidden()) runtime_pad_camera(5.0f*k,3.0f*k);
     eoh_cam_stick_original(self,pad);
+    if (log<0) { const char *e=getenv("SPARTAN_EOH_CAM_LOG"); log=e && !strcmp(e,"1"); }
+    if (log) printf("CamStick: player %d own %d side %.3f up %.3f\n",player,own,
+                    *(const float *)(uintptr_t)(self+0x20c),*(const float *)(uintptr_t)(self+0x208));
 }
 static void eoh_explore_camera_install(uint64_t size) {
-    enum { HANDLER=0x7e0910, YAW_K=0x15e2498, PITCH_K=0x15e249c };
+    enum { HANDLER=0x7e0910, PITCH_K=0x15e2498, YAW_K=0x15e249c };
     static const unsigned char head[6]={0x55,0x48,0x89,0xe5,0x41,0x57};   /* push rbp; mov rbp,rsp; push r15 */
     static const unsigned char mul[4]={0xc5,0xfa,0x59,0x05};              /* vmulss xmm0,xmm0,[rip+disp32] */
-    static const struct { uint32_t at, k; } sites[4]={{0x7e099c,YAW_K},{0x7e09f1,PITCH_K},{0x7e0a6d,YAW_K},{0x7e0ae0,PITCH_K}};
+    static const struct { uint32_t at, k; } sites[4]={{0x7e099c,PITCH_K},{0x7e09f1,YAW_K},{0x7e0a6d,PITCH_K},{0x7e0ae0,YAW_K}};
     float yaw, pitch;
-    if (PITCH_K+4>size || memcmp(image+HANDLER,head,6)) { puts("Runtime: 60 FPS exploration camera turn unavailable (unexpected code)"); return; }
+    if (YAW_K+4>size || memcmp(image+HANDLER,head,6)) { puts("Runtime: 60 FPS exploration camera turn unavailable (unexpected code)"); return; }
     memcpy(&yaw,image+YAW_K,4); memcpy(&pitch,image+PITCH_K,4);
-    if (yaw!=3.0f || pitch!=5.0f) { puts("Runtime: 60 FPS exploration camera turn unavailable (unexpected turn speeds)"); return; }
+    if (pitch!=3.0f || yaw!=5.0f) { puts("Runtime: 60 FPS exploration camera turn unavailable (unexpected turn speeds)"); return; }
     for (unsigned i=0;i<4;++i) {
         int32_t disp; memcpy(&disp,image+sites[i].at+4,4);
         if (memcmp(image+sites[i].at,mul,4) || (int64_t)sites[i].at+8+disp!=(int64_t)sites[i].k) {
@@ -5384,7 +5403,7 @@ static void eoh_explore_camera_install(uint64_t size) {
     unsigned char *page=(unsigned char *)((uintptr_t)(image+0x7e0000) & ~(uintptr_t)0xfff);
     protect(page,0x2000,1|2|4);
     for (unsigned i=0;i<4;++i) {
-        const int64_t d=(int64_t)(uintptr_t)(eoh_cam_turn+(sites[i].k==PITCH_K))-(int64_t)(uintptr_t)(image+sites[i].at+8);
+        const int64_t d=(int64_t)(uintptr_t)(eoh_cam_turn+(sites[i].k==YAW_K))-(int64_t)(uintptr_t)(image+sites[i].at+8);
         if (d<INT32_MIN || d>INT32_MAX) fail("exploration camera turn out of reach");
         const int32_t disp=(int32_t)d;
         memcpy(image+sites[i].at+4,&disp,4);
@@ -5392,19 +5411,20 @@ static void eoh_explore_camera_install(uint64_t size) {
     const int ok=install_jump(HANDLER,6,entry);
     protect(page,0x2000,1|4);
     if (!ok) fail("exploration camera stub out of jump range");
-    puts("Runtime: 60 FPS exploration camera: right-stick turn at half speed per frame during story exploration");
+    if (eoh_cam_half) puts("Runtime: 60 FPS exploration camera: right-stick turn at half speed per frame during story exploration");
 }
 static void eoh_fps_sites_install(uint64_t size) {
     const char *e=getenv("SPARTAN_EOH_FPS_SITES");
     eoh_fps_profile=e && !strcmp(e,"1");
     const char *d=getenv("SPARTAN_EOH_FPS60_SITES");
     const int doubles=eoh_60fps_active && !(d && !strcmp(d,"0"));
+    eoh_cam_half=doubles;
+    eoh_explore_camera_install(size);   /* at 30 FPS too: the mouse camera needs it */
     if (!eoh_fps_profile && !doubles) {
         if (eoh_60fps_active) puts("Runtime: 60 FPS seconds-to-frames reads left at 30 (SPARTAN_EOH_FPS60_SITES=0)");
         return;
     }
     if (doubles) eoh_explore_step_install(size);
-    if (doubles) eoh_explore_camera_install(size);
     const size_t code=round_page((size_t)EOH_FPS_SITES*EOH_FPS_SLOT);
     unsigned char *s=allocate(code+page_size);
     eoh_fps_hit=s+code;
@@ -6536,7 +6556,8 @@ static void eoh_demo_log_install(uint64_t size) {
  *   scene SCENE [secs]         wait until SCENE starts (since the last press / mash / fight step began, so a scene that
  *                              starts while its button is still held counts)
  *   ended SCENE [secs]         wait until SCENE ends (same)
- *   press BUTTONS [ms]         hold BUTTONS (names as in SPARTAN_PAD_FILE, joined by '+', sticks lx=0 ...) for ms
+ *   press BUTTONS [ms]         hold BUTTONS (names as in SPARTAN_PAD_FILE, joined by '+', sticks lx=0 ...; also the
+ *                              actions, skill_1 ..., and mx= my=, the mouse moved that many pixels once) for ms
  *                              (default 130), then let go for 220 ms
  *   mash BUTTONS SCENE [secs] [gap ms]  press BUTTONS again and again (gap default 250 ms) until SCENE starts
  *                              ("ended:SCENE": until it ends); "cross,right" takes turns
@@ -6571,12 +6592,14 @@ static void pilot_status(const char *text) {
     if (f) { fprintf(f,"%s\n",text); fclose(f); }
 }
 static void pilot_hold(const char *spec) {   /* "cross+l1 lx=0" style: '+' or ' ' between names */
-    uint32_t buttons=0; int stick[4]={-1,-1,-1,-1};
+    uint64_t buttons=0; int stick[4]={-1,-1,-1,-1};
     static const char *sticks[]={"lx=","ly=","rx=","ry="};
     char copy[128]; snprintf(copy,sizeof copy,"%s",spec ? spec : "");
     for (char *tok=strtok(copy,"+ ");tok;tok=strtok(NULL,"+ ")) {
         int stick_token=0;
         for (int i=0;i<4;++i) if (!strncmp(tok,sticks[i],3)) { int v=atoi(tok+3); stick[i]=v<0 ? 0 : v>255 ? 255 : v; stick_token=1; }
+        if (!strncmp(tok,"mx=",3)) { runtime_pad_mouse(atoi(tok+3),0); stick_token=1; }
+        if (!strncmp(tok,"my=",3)) { runtime_pad_mouse(0,atoi(tok+3)); stick_token=1; }
         if (!stick_token) buttons|=runtime_pad_button(tok);
     }
     runtime_pad_autopilot(buttons,stick);
@@ -6763,6 +6786,12 @@ static long long eoh_scene_us(void) {
     return (long long)(now.tv_sec-start.tv_sec)*1000000+(now.tv_nsec-start.tv_nsec)/1000;
 }
 static void eoh_presence_refresh(void);
+static int eoh_scene_running(const char *prefix);
+/* At every scene change: from the online menu to the end of the last match the settings menu may not stop the game. The
+ * other players would wait, and their games give up after 10 s. (The room itself has no scene: it is the online menu's.) */
+static void eoh_online_flag(void) {
+    if (gpu_enabled) spartanportgpu_online(eoh_scene_running("ccSceneNetwork"));
+}
 static int net_rollback;                 /* online rollback on (set in eoh_net_install, further down) */
 static char eoh_presence_fighters[128]; /* "Jotaro Kujo & Noriaki Kakyoin vs DIO", set ~2 s into a fight (eoh_presence_fighters_frame) */
 static char eoh_presence_stage[96];     /* the fight's stage in the game's language, set with the fighters */
@@ -6798,6 +6827,7 @@ static ABI void eoh_scene_begin(uint64_t scene, uint64_t name) {
     pilot_scene(eoh_scenes[slot].name,1);
     if (!strcmp(eoh_scenes[slot].name,"ccSceneAdvFreeWalk")) eoh_explore_scene=scene;
     eoh_fx_flag();
+    eoh_online_flag();
     eoh_presence_refresh();
     /* Online rollback: the big first memory copy is made while both PCs wait for each other after loading. */
     if (net_rollback && !strcmp(eoh_scenes[slot].name,"ccSceneNetworkPlayerBattleSync")) runtime_r2_prime();
@@ -6820,11 +6850,12 @@ static ABI void eoh_scene_end(uint64_t scene) {
         pilot_scene(eoh_scenes[i].name,0);
         if (scene==eoh_explore_scene) eoh_explore_scene=0;
         eoh_fx_flag();
-        if (!eoh_scene_print) { eoh_scenes[i].scene=0; eoh_presence_refresh(); return; }
+        if (!eoh_scene_print) { eoh_scenes[i].scene=0; eoh_online_flag(); eoh_presence_refresh(); return; }
         printf("Scene-: %lld %s ms=%.1f obj=%llx\n",us/1000,eoh_scenes[i].name[0] ? eoh_scenes[i].name : "?",
                (us-eoh_scenes[i].us)/1000.0,(unsigned long long)scene);
         fflush(stdout);
         eoh_scenes[i].scene=0;
+        eoh_online_flag();
         eoh_presence_refresh();
         return;
     }
@@ -8444,50 +8475,199 @@ static const volatile unsigned char *eoh_full_gauge;
  * cleared when no fight runs. Every pointer is read through a checked read (units come and go). */
 static const volatile unsigned char *eoh_health_team, *eoh_health_other, *eoh_abilities_ready;
 static struct { uint64_t health; float best; } eoh_health_best[16];
-/* "CPU stands still (other team)" (2026-12-14). A unit's characters are the pointers at +0x50 (count
- * +0xb4, FUN_00499570); a character's controller in use is +0x6410 (FUN_0020af30: the human one +0x6408,
- * the computer's +0x6418). The computer's (ccPlayerControllerCom, vtable 0x1f52940) update FUN_004ff470
- * clears the command block, then thinks and writes only while +0x24 (FUN_004fc380) is set: with it 0
- * the fighter gets no commands and stands. The value it had is put back when the cheat is turned off
- * (records are dropped, not written, once the fight is over: the controllers are gone). */
-enum { EOH_COM_VTABLE=0x1f52940, EOH_UNIT_CHARACTERS=0x50, EOH_UNIT_CHARACTER_COUNT=0xb4,
-       EOH_CHARACTER_CONTROLLER=0x6410, EOH_CONTROLLER_ACTIVE=0x24 };
-static const volatile unsigned char *eoh_cpu_still;
-static struct { uint64_t controller; uint32_t was; } eoh_stilled[16];
-static void eoh_cpu_still_unit(uint64_t unit, int still) {
-    uint64_t word=0;
-    if (!eoh_health_read(unit+EOH_UNIT_CHARACTER_COUNT-4,&word)) return;
-    const int count=(int)(word>>32);
-    if (count<=0 || count>12) return;
-    for (int c=0;c<count;++c) {
-        uint64_t character=0, controller=0, vtable=0, flags=0;
-        if (!eoh_health_read(unit+EOH_UNIT_CHARACTERS+8ull*c,&character) || !character ||
-            !eoh_health_read(character+EOH_CHARACTER_CONTROLLER,&controller) || !controller ||
-            !eoh_health_read(controller,&vtable) || vtable!=(uint64_t)(uintptr_t)(image+EOH_COM_VTABLE) ||
-            !eoh_health_read(controller+EOH_CONTROLLER_ACTIVE-4,&flags))
-            continue;
-        volatile uint32_t *const active=(volatile uint32_t *)(uintptr_t)(controller+EOH_CONTROLLER_ACTIVE);
-        int slot=-1;
-        for (int i=0;i<16;++i) if (eoh_stilled[i].controller==controller) { slot=i; break; }
-        if (still) {
-            if (*active==0) continue;
-            if (slot<0) for (int i=0;i<16;++i) if (!eoh_stilled[i].controller) { slot=i; break; }
-            if (slot<0) continue;
-            eoh_stilled[slot].controller=controller; eoh_stilled[slot].was=*active;
-            *active=0;
-        } else if (slot>=0) {
-            if (*active==0) *active=eoh_stilled[slot].was;
-            eoh_stilled[slot].controller=0;
-        }
+/* Practice, "Opponents" and "Partner": eoh_cpu_still.h. For tests: SPARTAN_EOH_CPU_STILL_ALL=1, the player's computer
+ * partner does what the opponents do; SPARTAN_EOH_CPU_STILL_LOG=N, N times a second a line per fighter (also with the cheat off): its
+ * controller, the character's id (+0xd0), position (+0x80), action id (+0xaa8 +0x4c90) and its health. */
+#include "eoh_cpu_still.h"
+static const volatile unsigned char *eoh_cpu_still, *eoh_partner_still;     /* EOH_DUMMY_* */
+static int eoh_still_all, eoh_still_log;
+static unsigned eoh_since_jump;
+static EohComUpdate eoh_com_update_game;
+static ABI void eoh_com_update(uint64_t controller) {
+    const int here=eoh_battle_now && !eoh_mode_room_state;
+    const int other=here && eoh_cpu_still ? *eoh_cpu_still : EOH_DUMMY_OFF;
+    const int partner=here && eoh_still_all ? other : here && eoh_partner_still ? *eoh_partner_still : EOH_DUMMY_OFF;
+    eoh_dummy_update(eoh_com_update_game,controller,other,partner,eoh_since_jump);
+}
+static void eoh_dummy_install(void) {
+    unsigned char *const slot=image+EOH_COM_VTABLE+EOH_COM_UPDATE_SLOT;
+    const uint64_t game=(uint64_t)(uintptr_t)(image+EOH_COM_UPDATE), mine=(uint64_t)(uintptr_t)eoh_com_update;
+    if (memcmp(slot,&game,8)) { puts("Runtime: opponents cannot be held still (unexpected code)"); return; }
+    memcpy(&eoh_com_update_game,&game,8);
+    unsigned char *const page=(unsigned char *)((uintptr_t)slot & ~(uintptr_t)0xfff);
+    protect(page,0x1000,2|4);
+    memcpy(slot,&mine,8);
+    protect(page,0x1000,4);
+}
+static void eoh_still_line(uint64_t unit, unsigned team) {
+    uint64_t controller=0, vtable=0, active=0, word=0, character=0, xy=0, health=0;
+    eoh_health_read(unit+EOH_UNIT_CONTROLLER,&controller);
+    if (controller) { eoh_health_read(controller,&vtable); eoh_health_read(controller+EOH_CONTROLLER_ACTIVE-4,&active); }
+    if (eoh_health_read(unit+0xb0,&word) && (uint32_t)word<12) eoh_health_read(unit+EOH_UNIT_CHARACTERS+8ull*(uint32_t)word,&character);
+    if (character) eoh_health_read(character+0x80,&xy);
+    if (eoh_health_read(unit+0x358,&health) && health) eoh_health_read(health+0x18,&word); else word=0;
+    float at[2], h, z=character ? eoh_rush_float(character+0x88) : 0.0f; memcpy(at,&xy,8); memcpy(&h,&word,4);
+    printf("Fighter: %.1f s team %u unit %llx character 0x%x controller type 0x%llx active %u at %.0f %.0f %.0f action 0x%x health %.1f\n",pilot_now(),team,
+           (unsigned long long)unit,character ? eoh_rush_read(character+0xd0) : 0u,(unsigned long long)(vtable ? vtable-(uint64_t)(uintptr_t)image : 0),(unsigned)(active>>32),
+           (double)at[0],(double)at[1],(double)z,character ? eoh_rush_read(character+0xaa8+0x4c90) : 0u,(double)h);
+}
+/* Options > Cheats, "Damage display": eoh_damage.h. Attacks take health through FUN_00887930 (character, amount in
+ * xmm0); this wrapper measures what the fighter really lost and changes nothing. SPARTAN_EOH_DAMAGE_LOG=1 (tests):
+ * a line per hit. Offline only. */
+#include "eoh_damage.h"
+static const volatile unsigned char *eoh_damage_display;
+static EohDamage eoh_damage;
+static int eoh_damage_log;
+typedef ABI uint64_t (*EohDamageApply)(float amount, uint64_t character, uint32_t flag, uint64_t hit);
+static EohDamageApply eoh_damage_game;
+enum { EOH_PERSON_VTABLE=0x1f81e80 };
+static int eoh_damage_person;        /* a person plays in this fight (eoh_damage_tick) */
+static int eoh_damage_on(void) { return eoh_damage_display && *eoh_damage_display && eoh_battle_now && !eoh_mode_room_state; }
+/* A fighter's health with its shield, or -1. */
+static float eoh_damage_health(uint64_t unit) {
+    uint64_t health=0, word=0, shield=0;
+    float now, extra=0.0f;
+    uint32_t bits;
+    if (!eoh_health_read(unit+EOH_UNIT_HEALTH,&health) || !health || !eoh_health_read(health+EOH_HEALTH_NOW,&word)) return -1.0f;
+    bits=(uint32_t)word; memcpy(&now,&bits,4);
+    if (eoh_health_read(health+EOH_HEALTH_SHIELD,&shield) && shield && eoh_health_read(shield+0x18,&word)) {
+        bits=(uint32_t)word; memcpy(&extra,&bits,4);
     }
+    return now+(extra>0.0f ? extra : 0.0f);
+}
+/* What the unit's present character is doing (0: unknown). */
+static uint32_t eoh_damage_action(uint64_t unit) {
+    uint64_t word=0, character=0;
+    if (!eoh_health_read(unit+0xb0,&word) || (uint32_t)word>=12 ||
+        !eoh_health_read(unit+EOH_UNIT_CHARACTERS+8ull*(uint32_t)word,&character) || !character ||
+        !eoh_health_read(character+0xaa8+0x4c90,&word)) return 0;
+    return (uint32_t)word;
+}
+/* Whose hit it is: 1 the player's, 0 his computer partner's, -1 not known (counts as the player's). The hit names its
+ * character by number; the game finds it in the tree of characters at [[DAT_02094a60+0x18]+0x50] (FUN_00513230). With
+ * no person in the fight (computer against computer) every hit counts. */
+static int eoh_damage_own(uint64_t hit) {
+    uint64_t root=0, word=0, tree=0, node=0, character=0, unit=0, controller=0, vtable=0;
+    if (!hit || !eoh_health_read(hit+EOH_HIT_ATTACKER,&word)) return -1;
+    const uint32_t id=(uint32_t)word;
+    memcpy(&root,image+EOH_BATTLE_MANAGER,8);
+    if (!root || !eoh_health_read(root+0x18,&tree) || !tree || !eoh_health_read(tree+0x50,&tree) || !tree ||
+        !eoh_health_read(tree+8,&node)) return -1;
+    for (int depth=0; depth<64 && node && node!=tree; ++depth) {
+        uint64_t flags=0, key=0;
+        if (!eoh_health_read(node+0x18,&flags) || (flags>>8 & 0xff) || !eoh_health_read(node+0x20,&key)) return -1;
+        if ((uint32_t)key==id) {
+            if (!eoh_health_read(node+0x28,&character) || !character || !eoh_health_read(character+EOH_CHARACTER_UNIT,&unit) || !unit ||
+                !eoh_health_read(unit+EOH_UNIT_TEAM,&word) || !eoh_health_read(unit+EOH_UNIT_CONTROLLER,&controller) || !controller ||
+                !eoh_health_read(controller,&vtable)) return -1;
+            if ((uint32_t)word) return 0;                  /* the other team's own trap or partner */
+            return vtable==(uint64_t)(uintptr_t)image+EOH_PERSON_VTABLE || !eoh_damage_person;
+        }
+        if (!eoh_health_read(node+((uint32_t)key<id ? 0x10 : 0),&node)) return -1;
+    }
+    return -1;
+}
+static ABI uint64_t eoh_damage_apply(float amount, uint64_t character, uint32_t flag, uint64_t hit) {
+    uint64_t unit=0, word=0;
+    if (!eoh_damage_on() || !eoh_health_read(character+EOH_CHARACTER_UNIT,&unit) || !unit ||
+        !eoh_health_read(unit+EOH_UNIT_TEAM,&word) || !(uint32_t)word || (uint32_t)word>3)
+        return eoh_damage_game(amount,character,flag,hit);
+    const uint32_t action=eoh_damage_action(unit);
+    uint32_t kind=0;
+    if (hit && eoh_health_read(hit+EOH_HIT_KIND,&word)) kind=(uint32_t)word;
+    const float before=eoh_damage_health(unit);
+    const uint64_t result=eoh_damage_game(amount,character,flag,hit);
+    const float after=eoh_damage_health(unit);
+    if (before>=0.0f && after>=0.0f) {
+        const int own=eoh_damage_own(hit);
+        eoh_damage_hit(&eoh_damage,unit,before-after,kind,action,own!=0);
+        if (eoh_damage_log) printf("Damage: %.2f s unit %llx by %d action 0x%x kind %u asked %.1f lost %.1f; shown last %.1f combo %.1f hits %d best %.1f\n",
+                                   pilot_now(),(unsigned long long)unit,own,action,kind,(double)amount,(double)(before-after),
+                                   (double)eoh_damage.last,(double)eoh_damage.total,eoh_damage.hits,(double)eoh_damage.best);
+    }
+    return result;
+}
+static void eoh_damage_install(uint64_t size) {
+    static const unsigned char start[14]={0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x50};   /* six pushes and mov rbp,rsp */
+    if (EOH_DAMAGE_APPLY+64>size || memcmp(image+EOH_DAMAGE_APPLY,start,sizeof start)) {
+        puts("Runtime: no damage display (unexpected code)");
+        return;
+    }
+    const char *log=getenv("SPARTAN_EOH_DAMAGE_LOG");
+    eoh_damage_log=log && !strcmp(log,"1");
+    /* The game's function: its first 6 bytes, then on behind the jump. Our wrapper: a far jump. */
+    unsigned char *s=allocate(page_size);
+    const uint64_t back=(uint64_t)(uintptr_t)(image+EOH_DAMAGE_APPLY+6), mine=(uint64_t)(uintptr_t)eoh_damage_apply, game=(uint64_t)(uintptr_t)s;
+    memcpy(s,start,6);
+    s[6]=0xff; s[7]=0x25; memset(s+8,0,4); memcpy(s+12,&back,8);          /* jmp [rip+0] */
+    s[32]=0xff; s[33]=0x25; memset(s+34,0,4); memcpy(s+38,&mine,8);
+    protect(s,page_size,1|4);
+    memcpy(&eoh_damage_game,&game,8);
+    unsigned char *page=(unsigned char *)((uintptr_t)(image+EOH_DAMAGE_APPLY) & ~(uintptr_t)0xfff);
+    protect(page,0x2000,1|2|4);
+    const int ok=install_jump(EOH_DAMAGE_APPLY,6,s+32);
+    protect(page,0x2000,1|4);
+    if (!ok) fail("damage display stub out of jump range");
+    eoh_damage_display=spartanportgpu_eoh_damage_display_flag();
+}
+/* Once a game frame: ends combos and hands the numbers to the overlay. */
+static void eoh_damage_tick(void) {
+    static int shown;
+    if (!eoh_damage_on()) {
+        if (shown) { shown=0; spartanportgpu_eoh_damage_shown(-1,0,0,0,0); }
+        if (eoh_damage.any) memset(&eoh_damage,0,sizeof eoh_damage);
+        return;
+    }
+    eoh_damage_person=0;
+    uint64_t root=0, battle=0, manager=0, at=0, last=0;
+    memcpy(&root,image+EOH_BATTLE_MANAGER,8);
+    if (root && eoh_health_read(root+0x28,&battle) && battle && eoh_health_read(battle+0xa08,&manager) && manager &&
+        eoh_health_read(manager+0x50,&at) && eoh_health_read(manager+0x58,&last))
+        for (int i=0; i<8 && at<last; ++i, at+=8) {
+            uint64_t unit=0, controller=0, vtable=0;
+            if (eoh_health_read(at,&unit) && unit && eoh_health_read(unit+EOH_UNIT_CONTROLLER,&controller) && controller &&
+                eoh_health_read(controller,&vtable) && vtable==(uint64_t)(uintptr_t)image+EOH_PERSON_VTABLE) eoh_damage_person=1;
+        }
+    for (int i=0;i<EOH_COMBO_FIGHTERS;++i) {
+        const uint64_t unit=eoh_damage.fighter[i].unit;
+        if (unit && eoh_damage.fighter[i].open) eoh_damage_frame(&eoh_damage,unit,eoh_damage_action(unit),eoh_60fps_active ? 20u : 10u);
+    }
+    shown=1;
+    spartanportgpu_eoh_damage_shown((int)(eoh_damage.last+0.5f),(int)(eoh_damage.total+0.5f),eoh_damage.hits,(int)(eoh_damage.best+0.5f),
+                                    eoh_damage_running(&eoh_damage));
+}
+/* Practice, "Button display": eoh_buttons.h. Once a game frame, in offline fights only; it only looks at the pad. */
+static const volatile unsigned char *eoh_button_display;
+static void eoh_buttons_tick(void) {
+    static EohButtons list;
+    static int shown;
+    if (!eoh_button_display) eoh_button_display=spartanportgpu_eoh_button_display_flag();
+    if (!*eoh_button_display || !eoh_battle_now || eoh_mode_room_state) {
+        if (shown) { shown=0; memset(&list,0,sizeof list); spartanportgpu_eoh_buttons_shown(NULL,0,0); }
+        return;
+    }
+    EohHeld held;
+    struct timespec ts;
+    runtime_pad_held(&held);
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+    const int down=eoh_buttons_frame(&list,&held,(uint64_t)ts.tv_sec*1000000u+(uint64_t)ts.tv_nsec/1000u);
+    shown=1;
+    spartanportgpu_eoh_buttons_shown(list.row,list.count,down);
 }
 static void eoh_fighter_cheats(void) {
     const int mine=eoh_health_team && *eoh_health_team, theirs=eoh_health_other && *eoh_health_other;
-    const int ready=eoh_abilities_ready && *eoh_abilities_ready, still=eoh_cpu_still && *eoh_cpu_still;
-    if (!eoh_battle_now) { memset(eoh_health_best,0,sizeof eoh_health_best); memset(eoh_stilled,0,sizeof eoh_stilled); return; }
-    int stilled=0;
-    for (int i=0;i<16;++i) stilled|=eoh_stilled[i].controller!=0;
-    if (!mine && !theirs && !ready && !still && !stilled) return;
+    const int ready=eoh_abilities_ready && *eoh_abilities_ready;
+    if (!eoh_battle_now) { memset(eoh_health_best,0,sizeof eoh_health_best); return; }
+    if (++eoh_since_jump>=(eoh_60fps_active ? 90u : 45u)) eoh_since_jump=0;     /* "Jump": one every 1.5 s */
+    static int asked;
+    if (!asked) {
+        const char *all=getenv("SPARTAN_EOH_CPU_STILL_ALL"), *log=getenv("SPARTAN_EOH_CPU_STILL_LOG");
+        asked=1; eoh_still_all=all && !strcmp(all,"1"); eoh_still_log=log ? atoi(log) : 0;
+    }
+    static double logged;
+    int log_now=0;
+    if (eoh_still_log>0 && pilot_now()-logged>=1.0/eoh_still_log) { logged=pilot_now(); log_now=1; }
+    if (!mine && !theirs && !ready && !log_now) return;
     uint64_t root=0, battle=0, manager=0, first=0, last=0;
     memcpy(&root,image+EOH_BATTLE_MANAGER,8);
     if (!root || !eoh_health_read(root+0x28,&battle) || !battle || !eoh_health_read(battle+0xa08,&manager) || !manager ||
@@ -8498,7 +8678,7 @@ static void eoh_fighter_cheats(void) {
         if (!eoh_health_read(at,&unit) || !unit || !eoh_health_read(unit+0x100,&word)) continue;
         const uint32_t team=(uint32_t)word;
         if (team>3) continue;
-        if (team!=0 && (still || stilled)) eoh_cpu_still_unit(unit,still);
+        if (log_now) eoh_still_line(unit,team);
         uint64_t health=0;
         if ((team==0 ? mine : theirs) && eoh_health_read(unit+0x358,&health) && health && eoh_health_read(health+0x18,&word)) {
             float now; const uint32_t bits=(uint32_t)word; memcpy(&now,&bits,4);
@@ -8599,6 +8779,8 @@ static void eoh_cheats_frame(void) {
     eoh_save_cheats_frame();
     /* Online rooms: the fight cheats wait (only this PC would change its fight, so the players' games would
      * no longer match); gold and unlocks change only the save. */
+    eoh_damage_tick();
+    eoh_buttons_tick();
     if (eoh_mode_room_state) return;
     eoh_fighter_cheats();
     if (eoh_full_gauge && *eoh_full_gauge) eoh_fill_gauge(0);
@@ -9107,6 +9289,9 @@ static void eoh_cheats_install(uint64_t size) {
     eoh_abilities_ready=spartanportgpu_eoh_abilities_ready_flag();
     eoh_full_gauge_other=spartanportgpu_eoh_full_gauge_other_flag();
     eoh_cpu_still=spartanportgpu_eoh_cpu_still_flag();
+    eoh_partner_still=spartanportgpu_eoh_partner_still_flag();
+    eoh_dummy_install();
+    eoh_damage_install(size);
     spartanportgpu_eoh_cheats_status(1);
     runtime_pad_trace_hook=eoh_pad_frame;
     printf("Runtime: cheats ready (Options > Cheats); full HH gauge %s, health %s/%s, abilities %s\n",
@@ -9726,7 +9911,7 @@ int main(int argc, char **argv) {
         sfo_value(sfo,"ATTRIBUTE",NULL,0,&attributes);
         uint64_t sdk=0;
         if (procparam) memcpy(&sdk,image+procparam+16,8); /* procparam: size, magic, count, sdk_version */
-        SpartanGpuConfig gpu={title,serial,user_dir ? user_dir : "user",(uint32_t)sdk,attributes,1920,1080};
+        SpartanGpuConfig gpu={title,serial,user_dir ? user_dir : "user",(uint32_t)sdk,attributes,1920,1080,app0};
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (spartanportgpu_init(&gpu)) fail("GPU initialization failed");
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,spartanportgpu_symbol_count());
@@ -9740,7 +9925,7 @@ int main(int argc, char **argv) {
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0 ? app0 : ".");
         sfo_value(sfo,"TITLE",title,sizeof(title),NULL);
         sfo_value(sfo,"TITLE_ID",serial,sizeof(serial),NULL);
-        SpartanGpuConfig game={title,serial,user_dir ? user_dir : "user",0,0,1920,1080};
+        SpartanGpuConfig game={title,serial,user_dir ? user_dir : "user",0,0,1920,1080,app0};
         spartanportgpu_set_game_info(&game);
         spartanportnet_set_game_dir(app0 ? app0 : ".");   /* NP communication IDs: rankings, online storage */
         /* Same-version matching (release checklist item 8): the server keeps rooms apart by the ID a copy signs in

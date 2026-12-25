@@ -31,6 +31,7 @@ class MemoryManager;
 namespace Vulkan {
 
 class GraphicsPipeline;
+class ButtonPictureImages;
 class EohUi;
 class Runtime;
 namespace Dlss {
@@ -360,6 +361,7 @@ private:
     std::unique_ptr<TemporalUpscaler> upscaler; // spartanport: FSR (docs/upscaler.md)
     std::unique_ptr<Dlss::Pass> dlss;           // spartanport: DLSS (vk_dlss.h)
     std::unique_ptr<EohUi> eoh_ui;              // menus and HUD at the window's size (vk_eoh_ui.h)
+    std::unique_ptr<ButtonPictureImages> button_pictures; // the keyboard's (vk_button_pictures.h)
     void NoteEohUi(const GraphicsPipeline* pipeline);
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
@@ -370,6 +372,7 @@ private:
     std::array<RenderTargetInfo, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     std::pair<VideoCore::ImageId, VideoCore::TextureCache::ImageDesc> db_desc;
     boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
+    s32 buttons_info = -1; // the one that shows the keyboard's Buttons sheet in this draw
     boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
     boost::container::static_vector<VideoCore::ImageId, Shader::NUM_IMAGES> bound_images;
     /// spartanport diagnostics (SPARTAN_DIAG_IMAGES=1, draw pipe off): while a frame capture records, the

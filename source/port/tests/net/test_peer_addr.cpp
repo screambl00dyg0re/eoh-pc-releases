@@ -114,6 +114,15 @@ int main() {
     CHECK(T::PeerAddrFromPacket(home_public, Ip("10.0.0.5")) == home_public);
     CHECK(T::PeerAddrFromPacket(outside, Ip("192.168.1.30")) == outside);
     CHECK(T::PeerAddrFromPacket(home_public, outside) == home_public);
+    // The address to answer at (a packet anyone could have sent): the reported one only when the packet came
+    // from there or our server gave it for this player.
+    CHECK(T::PeerAddrToAnswer(outside, outside, 0) == outside);
+    CHECK(T::PeerAddrToAnswer(outside, Ip("203.0.113.5"), 0) == Ip("203.0.113.5"));
+    CHECK(T::PeerAddrToAnswer(outside, Ip("203.0.113.5"), home_public) == Ip("203.0.113.5"));
+    CHECK(T::PeerAddrToAnswer(outside, Ip("203.0.113.5"), outside) == outside);
+    CHECK(T::PeerAddrToAnswer(0, outside, home_public) == outside);
+    CHECK(T::PeerAddrToAnswer(home_public, Ip("192.168.1.30"), Ip("192.168.1.30")) == Ip("192.168.1.30"));
+    CHECK(T::PeerAddrToAnswer(Ip("127.0.0.1"), Ip("127.0.0.1"), Ip("127.0.0.1")) == Ip("127.0.0.1"));
     // Server hosted at home again (it echoes 127.0.0.1): the old rules still apply.
     T::SetSelfExternalAddr(Ip("127.0.0.1"));
     T::SetMmServerEndpoint(home_public, htons(31314));
