@@ -8,11 +8,11 @@
 
 **Eyes of Heaven nunca salió en PC. Ahora funciona en uno: de forma nativa, a 60 FPS y con juego online con rollback.**
 
-[![Última beta](https://img.shields.io/github/v/release/screambl00dyg0re/eoh-pc-releases?include_prereleases&label=%C3%BAltima%20beta&labelColor=1b1134&color=d8a638&style=for-the-badge)](../../releases) [![Descargas](https://img.shields.io/github/downloads/screambl00dyg0re/eoh-pc-releases/total?label=descargas&labelColor=1b1134&color=6a2bc2&style=for-the-badge)](../../releases) [![Windows 10 y 11](https://img.shields.io/badge/Windows-10%20%7C%2011-1d76d2?labelColor=1b1134&style=for-the-badge)](#que-pc-necesitas) [![Gratis, GPL](https://img.shields.io/badge/gratis-GPL-1f9456?labelColor=1b1134&style=for-the-badge)](LICENSE)
+[![Última beta](https://img.shields.io/github/v/release/screambl00dyg0re/eoh-pc-releases?include_prereleases&label=%C3%BAltima%20beta&labelColor=1b1134&color=d8a638&style=for-the-badge)](../../releases) [![Descargas](https://img.shields.io/github/downloads/screambl00dyg0re/eoh-pc-releases/total?label=descargas&labelColor=1b1134&color=6a2bc2&style=for-the-badge)](../../releases) [![Windows 10 y 11](https://img.shields.io/badge/Windows-10%20%7C%2011-1d76d2?labelColor=1b1134&style=for-the-badge)](#que-pc-necesitas) [![Gratis, GPL](https://img.shields.io/badge/gratis-GPL-1f9456?labelColor=1b1134&style=for-the-badge)](LICENSE) [![Únete a nuestro Discord](https://img.shields.io/badge/discord-%C3%BAnete-6a2bc2?labelColor=1b1134&style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/Xq9J8vcwCz)
 
 <a href="../../releases"><img src="pictures/es/download.png" alt="Descargar la última beta" width="440"></a>
 
-[Los archivos que necesitas](#los-archivos-del-juego-que-necesitas) · [Tu PC](#que-pc-necesitas) · [Primeros pasos](#primeros-pasos) · [Jugar online](#jugar-online) · [Informar de un error](../../issues/new/choose) · [English](README.md)
+[Los archivos que necesitas](#los-archivos-del-juego-que-necesitas) · [Tu PC](#que-pc-necesitas) · [Primeros pasos](#primeros-pasos) · [Jugar online](#jugar-online) · [Discord](https://discord.gg/Xq9J8vcwCz) · [Informar de un error](../../issues/new/choose) · [English](README.md)
 
 </div>
 
@@ -66,6 +66,7 @@ El primer inicio tarda un poco más, porque prepara los gráficos para tu PC. Es
 2. En el juego: **Batalla online > Partida de jugador**, y elige 1 contra 1 o 2 contra 2.
 3. **Crear partida** abre una sala. **Partida rápida** y **Partida personalizada** entran en una.
 
+- **¿Buscas rival?** [Únete al Discord](https://discord.gg/Xq9J8vcwCz). Quedamos para jugar todos los sábados a las 15:00, hora del este de EE. UU., a partir del 2 de enero.
 - **Todos necesitan la versión más nueva.** Si no veis las salas de los demás, comprobad eso primero.
 - **Amigos:** pulsa **F1** (o R3 + L2 en el mando) y entra en **Juego > Amigos**. Para jugar con uno, crea una sala y usa **Invitar a un amigo**.
 - **30 o 60 FPS:** si un jugador va a 30, toda la sala juega a 30, para que nadie tenga ventaja. ¿No quieres que pase? Activa **Solo jugadores a 60 FPS**.

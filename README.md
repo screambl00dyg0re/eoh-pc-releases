@@ -8,11 +8,11 @@
 
 **Eyes of Heaven never came to PC. Now it runs on one: natively, at 60 FPS, with rollback online play.**
 
-[![Latest beta](https://img.shields.io/github/v/release/screambl00dyg0re/eoh-pc-releases?include_prereleases&label=latest%20beta&labelColor=1b1134&color=d8a638&style=for-the-badge)](../../releases) [![Downloads](https://img.shields.io/github/downloads/screambl00dyg0re/eoh-pc-releases/total?label=downloads&labelColor=1b1134&color=6a2bc2&style=for-the-badge)](../../releases) [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-1d76d2?labelColor=1b1134&style=for-the-badge)](#what-your-pc-needs) [![Free, GPL](https://img.shields.io/badge/free-GPL-1f9456?labelColor=1b1134&style=for-the-badge)](LICENSE)
+[![Latest beta](https://img.shields.io/github/v/release/screambl00dyg0re/eoh-pc-releases?include_prereleases&label=latest%20beta&labelColor=1b1134&color=d8a638&style=for-the-badge)](../../releases) [![Downloads](https://img.shields.io/github/downloads/screambl00dyg0re/eoh-pc-releases/total?label=downloads&labelColor=1b1134&color=6a2bc2&style=for-the-badge)](../../releases) [![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-1d76d2?labelColor=1b1134&style=for-the-badge)](#what-your-pc-needs) [![Free, GPL](https://img.shields.io/badge/free-GPL-1f9456?labelColor=1b1134&style=for-the-badge)](LICENSE) [![Join our Discord](https://img.shields.io/badge/discord-join%20us-6a2bc2?labelColor=1b1134&style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/Xq9J8vcwCz)
 
 <a href="../../releases"><img src="pictures/download.png" alt="Download the latest beta" width="440"></a>
 
-[Features](#features) · [The files you need](#the-game-files-you-need) · [Your PC](#what-your-pc-needs) · [Getting started](#getting-started) · [Play online](#play-online) · [FAQ](#faq) · [Report a bug](../../issues/new/choose) · [Español](README.es.md)
+[Features](#features) · [The files you need](#the-game-files-you-need) · [Your PC](#what-your-pc-needs) · [Getting started](#getting-started) · [Play online](#play-online) · [FAQ](#faq) · [Discord](https://discord.gg/Xq9J8vcwCz) · [Report a bug](../../issues/new/choose) · [Español](README.es.md)
 
 </div>
 
@@ -122,6 +122,7 @@ Singles and Doubles, up to 4 players, with **rollback netcode** at 30 or 60 FPS.
 2. In the game: **Online battle > Player Match**, then **Singles** or **Doubles**.
 3. **Host Match** makes a room. **Quick Match** and **Custom Match** join one.
 
+- **Need someone to fight?** [Join the Discord](https://discord.gg/Xq9J8vcwCz). Match night is every Saturday at 3 PM Eastern, starting January 2.
 - **Get everyone on the newest version.** If you can't see each other's rooms, check that first.
 - **Friends:** press **F1** (or R3 + L2 on a controller), then **Game > Friends**. To play with one, make a room and use **Invite a Friend**.
 - **30 or 60 FPS:** if one player is on 30, the whole room plays at 30, so nobody gets an edge. Don't want that? Turn on **60 FPS rooms only** in the same menu.
