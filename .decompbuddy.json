@@ -1,6 +1,6 @@
 {
   "title": "Heaven's Requiem (JoJo's Bizarre Adventure: Eyes of Heaven PC port)",
-  "description": "An unofficial, free Windows port of the PS4 game. 60 FPS with the game's timing fixed to match, online play for up to 4 players with rollback netcode, DLSS and FSR, a menu in ten languages, trophies and mods. Story Mode and Free Battle are playable. It is a beta. An AI agent helps with the code. No game files are included: you need your own copy of the European release.",
-  "install_notes": "1. You need your own dump of the European PS4 game, CUSA04909 version 01.00, as an extracted folder. 2. Extract the zip somewhere normal, like C:\\Games\\EyesOfHeaven. 3. Open Eyes of Heaven.exe and choose your game folder.",
+  "description": "Eyes of Heaven never came to PC. Now it runs on one: natively, at 60 FPS, with rollback online play for up to 4 players. It also adds things the game never had: up to 4K, DLSS and FSR, a practice mode, keyboard and mouse controls, a Photo Mode, mod support, and a menu in ten languages. It's a beta. Story Mode, Free Battle, online and the menus are playable. I am using an AI agent to assist me in my work on this. No game files are included: you need your own dump of your own copy of the European PS4 game, CUSA04909, version 01.00 (no update).",
+  "install_notes": "1. You need your own dump of the European PS4 game, CUSA04909, version 01.00 (no update), as a whole extracted folder. 2. Extract the zip somewhere normal, like C:\\Games\\EyesOfHeaven. 3. Open Eyes of Heaven.exe and drop your game folder on the window. It checks everything for you. 4. Click Play. To play online, get everyone on the newest version.",
   "art": "pictures/social-preview.jpg"
 }
