@@ -27,6 +27,7 @@
 
 - **El juego:** los textos en español que ya traía en PS4. Sigue el idioma de Windows, o puedes elegirlo en el menú. Las voces son japonesas.
 - **El lanzador y el menú del port** también están en español.
+- **El DLC funciona:** Jotaro de la Parte 4, las frases de victoria adicionales y las misiones adicionales. Ya está en los archivos de tu juego, no hay que descargar nada.
 
 <a name="los-archivos-del-juego-que-necesitas"></a>
 <h3><picture><img src="pictures/es/headings/files-you-need.png" alt="Los archivos del juego que necesitas" width="100%"></picture></h3>

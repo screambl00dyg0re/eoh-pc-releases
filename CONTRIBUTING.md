@@ -8,6 +8,8 @@ You don't need to know how to code. Right now the most useful thing you can do i
 - **Slow and old PCs**, with the launcher's **Low-end PC** setting. Tell me your graphics card and how it runs.
 - **AMD and Intel graphics cards.** Even "it works fine on my card" helps, just tell me which card.
 - **Story Mode at 60 FPS**: anything that's too fast, too slow or out of sync.
+- **The add-on missions**, all the way to the end. Tell me if one gets stuck, and which one.
+- **Your mods**, as a plain folder or as a `.cpk`.
 
 ## Reporting a bug
 

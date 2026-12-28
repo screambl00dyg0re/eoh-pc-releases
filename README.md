@@ -66,16 +66,17 @@ This is a free fan project that makes the PS4 game run on Windows by itself, no 
 
 | Feature | What you get |
 |---|---|
-| **60 FPS** | With the game's timing fixed to match: fights, the match timer, voice lines, Dual Heat Attacks, cutscenes and menus play at their original pace. The original 30 is still there if you want it. |
+| **60 FPS** | With the game's timing fixed to match: fights, skill cooldowns, time stops, the match timer, voice lines, Dual Heat Attacks, cutscenes and menus play at their original pace. The original 30 is still there if you want it. |
 | **Graphics** | 720p up to 4K. NVIDIA DLSS, AMD FSR 4 and FSR 3.1, SMAA or FXAA. Up to 16x texture filtering. |
 | **Slow PCs** | Pick **Low-end PC** in the launcher: 30 FPS, 3D at 720p, and the menus and health bars stay sharp. |
 | **Online** | Rollback netcode, Singles and Doubles, friends, invites, and a relay for strict routers. |
+| **The DLC** | Part 4 Jotaro, the extra victory lines and the add-on missions. They're already in your game files, so there's nothing to download. |
 | **Practice mode** | Make the computer opponents stand still, guard or keep jumping, and see your damage, combos and button presses while you try things. |
 | **Keyboard and mouse** | One key for each skill, the mouse turns the camera, and the game's button pictures show your own keys. Up to 12 mouse buttons, each with an action you choose. |
 | **A menu in the game** | Made to look like it was always there. Graphics, buttons, sound, trophies and more, in ten languages. Press F1, or R3 + L2. |
 | **Your language** | The game's own English, French, Italian or Spanish. It follows Windows, or pick one in the menu. The voices are Japanese. |
 | **Photo Mode** | Stop a fight or a cutscene and fly the camera around it. |
-| **Mods** | Drop `.cpk` mods in the `mods` folder. Your game folder is never changed. |
+| **Mods** | Drop a folder with the changed files, or a `.cpk`, in the `mods` folder. Your game folder is never changed. |
 | **Cheats** | Gold and unlock everything. Infinite health, full heat gauge and no skill cooldowns are under Practice, for offline fights only. |
 | **Steam and Discord** | **Add to Steam** in the launcher's Settings adds the game, plus a second entry that goes straight into online play. Discord can show who you're fighting as. |
 | **Fixes** | The voice lines that cut out under emulation play properly, and two start-up freezes are gone. |
