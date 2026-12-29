@@ -97,7 +97,7 @@ If something's missing, the launcher tells you which one. You don't need anythin
 
 - Windows 10 (1903 or newer) or Windows 11, 64-bit
 - A graphics card with Vulkan 1.3 and an up-to-date driver. NVIDIA GTX 900, AMD RX 400, Intel Arc or newer is a sensible minimum, but I can't test every card
-- A 64-bit processor with AVX (Intel 2011 or newer, AMD FX or newer)
+- An Intel Core processor from 2011 or newer, or an AMD FX or Ryzen. It needs AVX, which many Pentium and Celeron models don't have
 - A controller, or a keyboard and mouse
 
 <a name="getting-started"></a>
