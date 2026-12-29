@@ -43,7 +43,7 @@ Si falta algo, el lanzador te dice qué es. No necesitas nada del sistema de la 
 
 - Windows 10 (1903 o posterior) o Windows 11, de 64 bits
 - Una tarjeta gráfica con Vulkan 1.3 y el controlador al día. NVIDIA GTX 900, AMD RX 400, Intel Arc o posterior es un mínimo razonable, pero no puedo probarlas todas
-- Un procesador de 64 bits con AVX (Intel de 2011 o posterior, AMD FX o posterior)
+- Un procesador Intel Core de 2011 o posterior, o un AMD FX o Ryzen. Necesita AVX, que muchos Pentium y Celeron no tienen
 - Un mando, o teclado y ratón
 
 **¿Va lento?** Abre los ajustes del lanzador, entra en **Imagen** y elige **PC modesto**: 30 FPS y el 3D a 720p. Los menús y las barras de vida siguen nítidos.
